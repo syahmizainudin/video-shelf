@@ -1,0 +1,66 @@
+# video-shelf
+
+A library and browser player for your own video series. Point it at a folder of series, browse them by poster, and watch in the browser. Where you stopped, what you've watched and your favourites are kept on the server for each user, so they follow you to any browser.
+
+- **Plays files as they are.** No conversion: the browser gets the file itself, and seeking works. Chrome plays MP4 and MKV with H.264 (8- and 10-bit), VP9 or AV1, and AAC or Opus sound. HEVC plays where the computer can decode it in hardware.
+- **Asks the browser first.** Before playing, the page checks what this browser can decode. A file it can't play says why ("can't decode HEVC 10-bit video") instead of showing a black picture. A file whose sound it can't play (AC3, DTS) offers **Play without sound**. Converting both is planned.
+- **Series, seasons and episodes from names.** `Season 1` / `Specials` folders, `S01E02`, `1x02`, dates, and anime numbering (`[Group] Show - 02 [1080p]`). Kodi `.nfo` files win over names.
+- **Subtitles** next to a file (`.srt`, `.vtt`, `.ass`, `Show.S01E02.en.srt`) and inside it (SRT, ASS) are shown as WebVTT. ASS styling isn't kept yet. Picture subtitles (PGS) need converting, which is planned.
+- **Video folders are only read.** Thumbnails and converted subtitles go in video-shelf's own data folder.
+
+It runs on its own; harbor (a private project) mounts it as a Video tab.
+
+## Install
+
+Python 3.10 or newer, and **ffmpeg** (it brings ffprobe):
+
+```bash
+sudo apt install ffmpeg
+pip install git+https://github.com/syahmizainudin/video-shelf@v0.1.0
+```
+
+From a checkout: `pip install --target .deps .`, then run `bin/video-shelf` with `PYTHONPATH=.deps`.
+
+## Use
+
+```bash
+video-shelf add /mnt/d/Series    # add a folder of series and scan it
+video-shelf ui --open            # the library on http://127.0.0.1:8772/
+```
+
+| Command | What it does |
+|---|---|
+| `ui [-p 8772] [--open] [--no-scan]` | The library page. Rescans the folders at start-up (in the background) unless `--no-scan`. |
+| `add FOLDER` | Add a folder of series and scan it. |
+| `scan` | Rescan every folder: new, changed and missing files. |
+| `roots` | List the folders. |
+| `list` | List the series and their episodes. |
+
+`--db` (or `VIDEO_SHELF_DB`) picks the database; the default is `~/.local/share/video-shelf/video.db`. Thumbnails and subtitles are kept in `video-shelf-data/` next to it. `--ffmpeg` and `--ffprobe` (or `VIDEO_SHELF_FFMPEG`, `VIDEO_SHELF_FFPROBE`) name the programs to run.
+
+### How a folder is read
+
+```
+Series/                              ← a library folder (add this one)
+  Some Show/                         ← a series: one folder per series
+    tvshow.nfo, poster.jpg           ← optional: title, year, plot, genres; the poster
+    Season 01/
+      Some.Show.S01E01.Pilot.mkv     ← season 1, episode 1, "Pilot"
+      Some.Show.S01E01.en.srt        ← its English subtitles
+      Some.Show.S01E01.nfo           ← optional: the episode's title and plot
+    Specials/Some.Show.S00E01.mkv    ← season 0, shown as Specials
+  [Group] Anime - 01 [1080p].mkv     ← loose files are grouped by show name: "Anime", episode 1
+```
+
+- A file nothing numbers is listed at the end of its series, never dropped. `sample` files and folders, and hidden files, are skipped.
+- **Pictures:** `poster`, `folder`, `cover` or `show` (`.jpg`, `.png`, `.webp`) in the series folder, else the first episode's thumbnail. An episode's thumbnail is `<name>-thumb.jpg` or `<name>.jpg` next to it, else a frame ffmpeg takes 10% in.
+- **ffprobe** reads each new or changed file once (a file is known by its path, size and date). A file it can't read is skipped and counted.
+- **Watched** means past 90%. Missing files keep their progress: when they come back, so does it.
+
+## Security
+
+The page and its API use cbz-webp's guarded server: it listens on 127.0.0.1, checks the `Host` header, and accepts only JSON POSTs from its own origin. Files are found by episode id, never by a path from the request; symlinks that point out of a library folder aren't followed; `.nfo` files with a DOCTYPE or entities are ignored; only JPEG, PNG and WebP pictures are served.
+
+## Develop
+
+See `AGENTS.md`.

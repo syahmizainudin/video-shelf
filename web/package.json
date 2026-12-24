@@ -1,0 +1,15 @@
+{
+  "name": "video-shelf-web",
+  "private": true,
+  "description": "Builds videoshelf/app.js, the page's code (Svelte 5). Build-only: video-shelf never runs Node.",
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "test": "node --test test/*.test.js"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "7.3.3",
+    "svelte": "5.60.2",
+    "vite": "8.4.2"
+  }
+}

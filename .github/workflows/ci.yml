@@ -1,0 +1,106 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call: # the release workflow runs this first
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  RUFF_VERSION: "0.17.5"
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install "ruff==${RUFF_VERSION}"
+      - name: Lint
+        run: ruff check --output-format=github .
+      - name: Format
+        run: ruff format --check .
+
+  test:
+    name: test (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+          allow-prereleases: true
+      - name: ffmpeg (for RealFfmpegTests; never assumed on the runner)
+        run: sudo apt-get update -q && sudo apt-get install -y -q ffmpeg
+      - name: Install the pinned cbz-webp (public repo)
+        run: pip install .
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
+
+  web:
+    # videoshelf/app.js is built from web/ and committed: rebuild it and fail if the committed file is not what
+    # the source builds. Node is only here; the Python matrix stays Node-free.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+      - run: npm ci --no-audit --no-fund
+        working-directory: web
+      - run: npm test
+        working-directory: web
+      - run: npm run build
+        working-directory: web
+      - name: The committed app.js matches the source
+        run: |
+          git status --porcelain
+          git diff --exit-code -- videoshelf/app.js
+          test -z "$(git status --porcelain)"
+
+  package:
+    needs: [lint, test, web]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install build
+      - name: Build sdist and wheel
+        run: python -m build
+      - name: The wheel holds the page
+        run: python -c "import zipfile,glob; n=zipfile.ZipFile(glob.glob('dist/*.whl')[0]).namelist(); assert 'videoshelf/app.js' in n and 'videoshelf/ui.html' in n, n"
+      - name: Install the wheel in a clean venv, add a clip and stream it
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q ffmpeg
+          python -m venv /tmp/smoke
+          /tmp/smoke/bin/pip install dist/*.whl
+          /tmp/smoke/bin/video-shelf --version
+          mkdir -p /tmp/series/Demo
+          ffmpeg -v error -f lavfi -i testsrc2=duration=2 -f lavfi -i sine=duration=2 -c:v libx264 -pix_fmt yuv420p \
+            -c:a aac /tmp/series/Demo/Demo.S01E01.mkv
+          export VIDEO_SHELF_DB=/tmp/video.db
+          /tmp/smoke/bin/video-shelf add /tmp/series | tee /tmp/add.txt
+          grep -q "1 series, 1 episode" /tmp/add.txt
+          /tmp/smoke/bin/video-shelf ui -p 8903 --no-scan &
+          for i in $(seq 1 40); do curl -sf http://127.0.0.1:8903/api/state > /dev/null && break; sleep 0.25; done
+          curl -sf http://127.0.0.1:8903/ | grep -q "<title>Video</title>"
+          curl -sf http://127.0.0.1:8903/api/video/series \
+            | python -c "import json,sys; d=json.load(sys.stdin); assert d['series'][0]['episodes'] == 1, d"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Range: bytes=0-99' 'http://127.0.0.1:8903/api/video/stream?id=1')" = 206
+          kill %1

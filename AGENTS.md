@@ -1,0 +1,91 @@
+# AGENTS.md
+
+Instructions for coding agents working in this repository. Read `README.md` for what it does for its users.
+
+## What this repo is
+
+A library and browser player for your own video series, with progress per user. A public tool; harbor (private) mounts it as a Video tab, as it does cbz-shelf and rpgm-shelf. The plan, phase by phase, is harbor's `docs/plan-video.md`.
+
+| Path | What it is |
+|---|---|
+| `videoshelf/library.py` | `Library`: folders (`roots`), series, episodes, progress per `(user, episode)`, favourites per `(user, series)`. Scanning (ffprobe outside the lock), pictures, subtitles as WebVTT. SQLite, migrations in `MIGRATIONS` |
+| `videoshelf/names.py` | Season and episode numbers, show names and titles from file and folder names |
+| `videoshelf/probe.py` | ffprobe: `run_ffprobe`, `summarize` (what is stored), and the RFC 6381 codec strings the page asks the browser about |
+| `videoshelf/nfo.py` | Kodi `tvshow.nfo` and episode `.nfo`, read carefully |
+| `videoshelf/web.py` | `VideoAPI` at `/api/video/` on cbz-webp's console server, `page()` (ui.html with app.js inlined), `serve_video` |
+| `videoshelf/ui.html` | The page's static part: styles (harbor's colour tokens) and `#app` |
+| `videoshelf/app.js` | The page's code, **built** from `web/` and committed. Never edit by hand |
+| `web/` | The page's source (Svelte 5, Vite; exact pins, `package-lock.json` committed). `src/playable.js` decides what the browser can play; `test/` runs with `node --test` |
+| `videoshelf/cli.py` | `video-shelf ui`, `add`, `scan`, `roots`, `list` |
+| `tests/` | Unit tests over fake videos (`helpers.video`, `fake_probe`), plus real-ffmpeg tests that skip without it; `tests/fixtures/` builds generated clips; `tests/e2e/` is the by-hand browser check |
+| `ci/release_notes.py`, `.github/workflows/` | Release gate, CI and release pipelines, as in the other tools |
+
+The only Python dependency is cbz-webp (pinned by tag): the guarded server (`serve`, with `FileBody` for Range requests), `normalize_path` and `natural_key`. ffmpeg and ffprobe are system programs.
+
+## Never change the user's videos
+
+Library folders are only read: no writes, renames or deletes, and nothing made next to a video. Thumbnails and WebVTT subtitles go in `Library.data_dir` (`video-shelf-data/` next to the database), through a temp file and `os.replace`. `clear_cache` only touches that folder.
+
+Removing a folder, or a file going missing, marks it `missing` and keeps its progress and favourites. Never delete user data because a file is gone.
+
+## Files from the request
+
+- **A file is found by its episode id** (`Library.file_of`, `episode`), never by a path or name from a request. Subtitle tracks are named `x<n>` (the n-th file next to the video) and `s<n>` (the n-th embedded track), checked against the episode's own list.
+- **Symlinks** that point out of a library folder are not followed during a scan; sidecar files (subtitles, pictures) must resolve inside the video's folder.
+- **Pictures** are served only when their first bytes say JPEG, PNG or WebP (`image_type`); SVG and anything else is refused. At most `IMAGE_MAX` bytes.
+- **`.nfo`** is XML from other tools: at most `NFO_MAX` bytes, refused if it has a DOCTYPE or an ENTITY, parsed with the standard library only after that check. Keep `test_entities_and_doctypes_are_refused`.
+- Server paths (`folder`, `path`) are sent only to users with `video.manage` (`VideoAPI._strip`).
+
+## ffprobe and ffmpeg
+
+- Every run has a timeout (`PROBE_TIMEOUT`, `FFMPEG_TIMEOUT`) and arguments as a list, never a shell. A path goes after `--` (ffprobe) or `-i`.
+- A scan probes only new and changed files (path, size, mtime), **outside the database lock**, then writes each folder in one transaction. Scans from the API run in a thread (`VideoAPI._start_scan`); progress is `scan_status`, shown to managers in the state.
+- A file ffprobe can't read is counted as `unreadable` and not stored.
+
+## What the browser can play
+
+Phase 0 found HEVC (no picture) and AC3 (no sound) fail **silently** in browsers that can't decode them. So the page always asks before playing (`web/src/playable.js`): the container with `canPlayType` (Matroska answers "maybe" and plays, while MediaSource says no), the video and the first audio track with `MediaSource.isTypeSupported` and the codec strings from `probe.py`. Never decide by trying to play, and never by a fixed list of codecs: the same HEVC file plays on a Windows computer with HEVC decoding and not on Linux Chrome. MKV is served as `video/x-matroska`, which is what was tested. Keep `tests/e2e/check.cjs`'s verdict table passing.
+
+Phase 1 decision: a file whose sound the browser can't play offers **Play without sound** (with the reason); one whose picture it can't play says why and doesn't play. Converting (HLS through ffmpeg) is phase 3 and later.
+
+## Users and permissions (for a host)
+
+`VideoAPI(user_of=, can=, visible=)`:
+
+- `user_of()` is the user id (0 standalone). **None is a guest**: progress, watched and favourite answer 200 with `saved: false` and write nothing.
+- `can("video.watch")` gates every GET and the per-user POSTs; `can("video.manage")` gates folders and scans.
+- `visible()` gives the library folder ids the user may see, or None for all. Everything outside answers 404, as if it didn't exist.
+
+`/api/state` keys: `video_can`, `video_roots` (managers only), `video_scan` (managers only, else null). Lists are not in the state, because harbor polls it every second.
+
+## Database and threads
+
+One SQLite connection (`check_same_thread=False`) behind an `RLock`, WAL, foreign keys on, file mode 0600. Schema changes are new steps in `MIGRATIONS`, never edits to old ones, and never drop user data. One scan at a time (`_scan_lock`).
+
+## The page
+
+Svelte 5, built by Vite into `videoshelf/app.js` (one IIFE, CSS injected) and inlined into `ui.html` by `web.page()`: one file, no CDN, no outside requests, works offline and in dark mode. Colours only through the `:root` tokens (harbor's `docs/design.md`). URLs are relative (`api/video/...`), so the page works at `/` standalone and at `/video` in harbor. After any change in `web/`, run `npm run build` there and commit `videoshelf/app.js` with the source; CI fails when they differ. New npm packages are exact-pinned devDependencies, build-time only.
+
+## Testing
+
+```bash
+pip install --target .deps .
+PYTHONPATH=.deps python3 -m unittest discover -s tests    # from the repo root: .deps holds a copy of videoshelf too
+ruff check . && ruff format --check .
+(cd web && npm ci && npm run build && npm test)
+```
+
+- Tests use temp folders and fake videos (`helpers.video`, `fake_probe`). `RealFfmpegTests` makes a two-second clip with ffmpeg and skips without it; CI installs ffmpeg.
+- Never point a test at a real video folder or the user's database.
+- After changing the player, `playable.js`, `probe.py`'s codec strings or how files are served, run `tests/e2e` by hand (see its README) in branded Chrome.
+
+## Git
+
+Commits use the personal GitHub address: check `git config --local user.email` is `118580962+syahmizainudin@users.noreply.github.com` before committing.
+
+## Releasing
+
+1. Set `__version__` in `videoshelf/__init__.py`.
+2. Move the `## Unreleased` notes in `CHANGELOG.md` under a new `## <version>` heading.
+3. Commit, push to `main`, wait for CI to pass.
+4. `git tag v<version> && git push origin v<version>`. Tag only when the user asks for a release.
