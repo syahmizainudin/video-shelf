@@ -1,7 +1,10 @@
 import os
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from helpers import HAVE_FFMPEG, JPEG, CountingProbe, fake_probe, make_clip, video
 
@@ -205,6 +208,38 @@ class ProgressTests(Base):
             self.lib.episode(self.ids[0], visible=set())
         with self.assertRaises(KeyError):
             self.lib.show(self.sid, visible={root_id + 1})
+
+
+class FfmpegSlotTests(Base):
+    def test_a_season_page_runs_at_most_two_ffmpegs_at_once(self):
+        for n in range(1, 9):
+            video(self.root / "S" / f"S01E0{n}.mkv")
+        self.lib.add_root(str(self.root))
+        ids = [e["id"] for e in self.lib.episodes_of(self.titles()["S"]["id"])]
+        running, most, calls, lock = [0], [0], [0], threading.Lock()
+
+        def fake_run(cmd, **kw):
+            with lock:
+                running[0] += 1
+                calls[0] += 1
+                most[0] = max(most[0], running[0])
+            time.sleep(0.05)
+            Path(cmd[-1]).write_bytes(JPEG)
+            with lock:
+                running[0] -= 1
+
+        got = []
+        with mock.patch("videoshelf.library.subprocess.run", fake_run):
+            # Each thumbnail asked for twice at once, as a page and a poster can.
+            threads = [threading.Thread(target=lambda i=i: got.append(self.lib.thumb(i))) for i in ids + ids]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        self.assertEqual(len(got), 16)
+        self.assertTrue(all(g and g[1] == "image/jpeg" for g in got))
+        self.assertLessEqual(most[0], 2)
+        self.assertEqual(calls[0], 8)  # one ffmpeg per episode: a request that waited uses the result
 
 
 @unittest.skipUnless(HAVE_FFMPEG, "needs ffmpeg and ffprobe")

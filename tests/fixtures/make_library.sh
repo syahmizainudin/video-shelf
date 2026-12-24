@@ -11,6 +11,10 @@ cp "$C/h264_ac3.mkv"     "$S/Season 01/Test.Show.S01E03.mkv"
 cp "$C/hevc10_aac.mkv"   "$S/Season 01/Test.Show.S01E04.mkv"
 cp "$C/h264hi10_aac.mkv" "$S/Season 01/Test.Show.S01E05.mkv"
 cp "$C/vp9_opus.webm"    "$S/Season 02/Test.Show.S02E01.webm"
+cp "$C/h264_flac.mkv"    "$S/Season 02/Test.Show.S02E02.mkv"
+cp "$C/h264_opus.mkv"    "$S/Season 02/Test.Show.S02E03.mkv"
+cp "$C/h264_eac3.mkv"    "$S/Season 02/Test.Show.S02E04.mkv"
+cp "$C/h264_dts.mkv"     "$S/Season 02/Test.Show.S02E05.mkv"
 cp "$C/h264_aac.mp4"     "$S/Specials/Test.Show.S00E01.Behind.mp4"
 cat > "$S/tvshow.nfo" <<'NFO'
 <?xml version="1.0" encoding="UTF-8"?>

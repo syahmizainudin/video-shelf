@@ -49,4 +49,9 @@ ff -i h264_aac.mkv -i subs.srt -i subs.ass -map 0 -map 1 -map 2 -c copy -c:s:0 s
    -attach "$FONT" -metadata:s:t mimetype=font/ttf h264_subs.mkv
 # 7. VP9/Opus WebM (plays in open-source Chromium too).
 ff -f lavfi -i "$V" -f lavfi -i "$A" -c:v libvpx-vp9 -deadline realtime -cpu-used 8 -b:v 1M -g 48 -c:a libopus vp9_opus.webm
+# 8-11. Other sound in MKV with H.264: FLAC, Opus, E-AC3, DTS.
+ff -i h264_aac.mkv -f lavfi -i "$A" -map 0:v -map 1:a -c:v copy -c:a flac h264_flac.mkv
+ff -i h264_aac.mkv -f lavfi -i "$A" -map 0:v -map 1:a -c:v copy -c:a libopus h264_opus.mkv
+ff -i h264_aac.mkv -f lavfi -i "$A" -map 0:v -map 1:a -c:v copy -c:a eac3 h264_eac3.mkv
+ff -i h264_aac.mkv -f lavfi -i "$A" -map 0:v -map 1:a -c:v copy -c:a dca -strict -2 h264_dts.mkv
 ls -la

@@ -41,6 +41,7 @@
     return () => {
       send(true);
       clearInterval(timer);
+      cancelNext();
       document.removeEventListener("visibilitychange", onHide);
       removeEventListener("pagehide", onHide);
       document.title = "Video";
@@ -79,6 +80,7 @@
   }
 
   function onPlay() {
+    cancelNext();
     clearInterval(timer);
     timer = setInterval(() => send(), 10000);
   }
@@ -92,12 +94,14 @@
     clearInterval(timer);
     send(true);
     if (!ep.next_id) return;
+    cancelNext();
     countdown = 10;
     const tick = setInterval(() => {
       countdown -= 1;
       if (countdown <= 0) {
         clearInterval(tick);
         if (countdown === 0) location.hash = `#/play/${ep.next_id}`;
+        cancelNext = () => {};
       }
     }, 1000);
     cancelNext = () => {
@@ -149,6 +153,7 @@
         onplay={onPlay}
         onpause={onPause}
         onended={onEnded}
+        onseeking={() => cancelNext()}
       >
         {#each textSubs as t (t.track)}
           <track id={t.track} kind="subtitles" label={t.title || t.lang || t.track} srclang={t.lang || undefined}

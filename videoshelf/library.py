@@ -19,6 +19,7 @@ back with it when found again.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -44,6 +45,7 @@ CONTINUE_MAX = 20
 IMAGE_MAX = 10 * 1024 * 1024  # bytes of one poster or thumbnail served
 SUB_MAX = 5 * 1024 * 1024  # bytes of one subtitle file read
 FFMPEG_TIMEOUT = 300  # seconds for one subtitle extraction or thumbnail (a big file on a slow disk)
+FFMPEG_AT_ONCE = 2  # thumbnails and subtitles made at the same time; a season page asks for many at once
 THUMB_WIDTH = 480
 
 MIGRATIONS = [
@@ -144,6 +146,9 @@ class Library:
         self._probe = probe or (lambda p: summarize(run_ffprobe(str(p), ffprobe)))
         self._lock = threading.RLock()
         self._scan_lock = threading.Lock()  # one scan at a time
+        self._ffmpeg_slots = threading.BoundedSemaphore(FFMPEG_AT_ONCE)
+        self._making: dict[Path, list] = {}  # output file -> [lock, waiters], so one file is made once
+        self._making_lock = threading.Lock()
         self.scan_status = {"running": False, "done": 0, "total": 0, "last": None}
         self._db = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
         self._db.row_factory = sqlite3.Row
@@ -722,33 +727,58 @@ class Library:
                 return got
         out = self.data_dir / "thumbs" / f"{e['id']}-{int(rows[0]['mtime'])}.jpg"
         if not out.is_file():
-            out.parent.mkdir(parents=True, exist_ok=True)
-            tmp = out.with_suffix(f".{threading.get_ident()}.tmp.jpg")
-            at = max(e["duration"] * 0.1, 0)
-            cmd = [
-                self.ffmpeg,
-                "-v",
-                "error",
-                "-y",
-                "-ss",
-                f"{at:.2f}",
-                "-i",
-                str(video),
-                "-frames:v",
-                "1",
-                "-vf",
-                f"scale={THUMB_WIDTH}:-2",
-                "-q:v",
-                "5",
-                str(tmp),
-            ]
-            try:
-                subprocess.run(cmd, capture_output=True, timeout=FFMPEG_TIMEOUT, check=True)
-                os.replace(tmp, out)
-            except (OSError, subprocess.SubprocessError):
-                tmp.unlink(missing_ok=True)
-                return None
+            with self._making_one(out), self._ffmpeg_slots:
+                if not self._make_thumb(video, e["duration"], out):
+                    return None
         return self._read_image(out)
+
+    @contextlib.contextmanager
+    def _making_one(self, out: Path):
+        """Held while ``out`` is being made: a second request for the same file waits, then finds it made."""
+        with self._making_lock:
+            entry = self._making.setdefault(out, [threading.Lock(), 0])
+            entry[1] += 1
+        try:
+            with entry[0]:
+                yield
+        finally:
+            with self._making_lock:
+                entry[1] -= 1
+                if not entry[1]:
+                    del self._making[out]
+
+    def _make_thumb(self, video: Path, duration: float, out: Path) -> bool:
+        """Takes the frame into ``out``; True when it is there (made now, or by a request that held the
+        slot before this one)."""
+        if out.is_file():
+            return True
+        out.parent.mkdir(parents=True, exist_ok=True)
+        tmp = out.with_suffix(f".{threading.get_ident()}.tmp.jpg")
+        at = max(duration * 0.1, 0)
+        cmd = [
+            self.ffmpeg,
+            "-v",
+            "error",
+            "-y",
+            "-ss",
+            f"{at:.2f}",
+            "-i",
+            str(video),
+            "-frames:v",
+            "1",
+            "-vf",
+            f"scale={THUMB_WIDTH}:-2",
+            "-q:v",
+            "5",
+            str(tmp),
+        ]
+        try:
+            subprocess.run(cmd, capture_output=True, timeout=FFMPEG_TIMEOUT, check=True)
+            os.replace(tmp, out)
+        except (OSError, subprocess.SubprocessError):
+            tmp.unlink(missing_ok=True)
+            return False
+        return True
 
     def poster(self, series_id: int, visible=None) -> tuple[bytes, str] | None:
         """The series' poster from its folder, else its first episode's thumbnail."""
@@ -793,10 +823,13 @@ class Library:
                 "webvtt",
                 "-",
             ]
-        try:
-            done = subprocess.run(cmd, capture_output=True, timeout=FFMPEG_TIMEOUT, check=True)
-        except (OSError, subprocess.SubprocessError) as ex:
-            raise ValueError(f"could not convert the subtitles: {ex}") from ex
+        with self._making_one(out), self._ffmpeg_slots:
+            if out.is_file():  # made while this request waited
+                return out.read_bytes()
+            try:
+                done = subprocess.run(cmd, capture_output=True, timeout=FFMPEG_TIMEOUT, check=True)
+            except (OSError, subprocess.SubprocessError) as ex:
+                raise ValueError(f"could not convert the subtitles: {ex}") from ex
         out.parent.mkdir(parents=True, exist_ok=True)
         tmp = out.with_suffix(f".{threading.get_ident()}.tmp")
         tmp.write_bytes(done.stdout)

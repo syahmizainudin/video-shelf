@@ -34,3 +34,9 @@ test("a container the browser can't open", () => {
   assert.match(playable(ep({ container: "other" }), el).reason, /this kind of file/);
 });
 test("a codec with no string", () => assert.equal(playable(ep({ video: { codec: "wmv3", bits: 8, mime: null } }), el).kind, "no"));
+test("sound with no codec string (DTS, TrueHD, PCM) never counts as direct", () => {
+  for (const codec of ["dts", "truehd", "pcm_s16le"]) {
+    const r = playable(ep({ audio: [{ codec, mime: null }] }), el);
+    assert.equal(r.kind, "no-sound", codec);
+  }
+});

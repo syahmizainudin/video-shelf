@@ -2,13 +2,13 @@
 
 A library and browser player for your own video series. Point it at a folder of series, browse them by poster, and watch in the browser. Where you stopped, what you've watched and your favourites are kept on the server for each user, so they follow you to any browser.
 
-- **Plays files as they are.** No conversion: the browser gets the file itself, and seeking works. Chrome plays MP4 and MKV with H.264 (8- and 10-bit), VP9 or AV1, and AAC or Opus sound. HEVC plays where the computer can decode it in hardware.
-- **Asks the browser first.** Before playing, the page checks what this browser can decode. A file it can't play says why ("can't decode HEVC 10-bit video") instead of showing a black picture. A file whose sound it can't play (AC3, DTS) offers **Play without sound**. Converting both is planned.
+- **Plays files as they are.** No conversion: the browser gets the file itself, and seeking works. Tested in Chrome: MP4 and MKV with H.264 (8- and 10-bit) and AAC, FLAC or Opus sound, and WebM with VP9 and Opus. HEVC plays where the computer can decode it in hardware.
+- **Asks the browser first.** Before playing, the page checks what this browser can decode. A file it can't play says why ("can't decode HEVC 10-bit video") instead of showing a black picture. A file whose sound it can't play (AC3, E-AC3, DTS) offers **Play without sound**. Converting both is planned.
 - **Series, seasons and episodes from names.** `Season 1` / `Specials` folders, `S01E02`, `1x02`, dates, and anime numbering (`[Group] Show - 02 [1080p]`). Kodi `.nfo` files win over names.
 - **Subtitles** next to a file (`.srt`, `.vtt`, `.ass`, `Show.S01E02.en.srt`) and inside it (SRT, ASS) are shown as WebVTT. ASS styling isn't kept yet. Picture subtitles (PGS) need converting, which is planned.
 - **Video folders are only read.** Thumbnails and converted subtitles go in video-shelf's own data folder.
 
-It runs on its own; harbor (a private project) mounts it as a Video tab.
+It runs on its own; harbor (a private project) will mount it as a Video tab.
 
 ## Install
 

@@ -41,6 +41,7 @@ Removing a folder, or a file going missing, marks it `missing` and keeps its pro
 - Every run has a timeout (`PROBE_TIMEOUT`, `FFMPEG_TIMEOUT`) and arguments as a list, never a shell. A path goes after `--` (ffprobe) or `-i`.
 - A scan probes only new and changed files (path, size, mtime), **outside the database lock**, then writes each folder in one transaction. Scans from the API run in a thread (`VideoAPI._start_scan`); progress is `scan_status`, shown to managers in the state.
 - A file ffprobe can't read is counted as `unreadable` and not stored.
+- Thumbnails and subtitles are made on request, at most `FFMPEG_AT_ONCE` ffmpeg runs at a time, and each file once (`_making_one`): a season page asks for a dozen thumbnails at once.
 
 ## What the browser can play
 

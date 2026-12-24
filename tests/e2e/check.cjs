@@ -38,15 +38,20 @@ const check = (ok, what) => {
     "Test.Show.S01E04.mkv": process.env.HEVC === "1" ? "direct" : "no",
     "Test.Show.S01E05.mkv": "direct",
     "Test.Show.S02E01.webm": "direct",
+    "Test.Show.S02E02.mkv": "direct", // FLAC
+    "Test.Show.S02E03.mkv": "direct", // Opus
+    "Test.Show.S02E04.mkv": "no-sound", // E-AC3
+    "Test.Show.S02E05.mkv": "no-sound", // DTS
   };
   for (const [name, want] of Object.entries(expected)) {
     const got = await page.evaluate((ep) => playable(ep), byName[name]);
     check(got.kind === want, `${name}: ${got.kind}${got.reason ? ` (${got.reason})` : ""}, expected ${want}`);
   }
 
-  // Every "direct" one really decodes picture and sound through /api/video/stream.
+  // Every "direct" one really decodes picture and sound through /api/video/stream, and every "no-sound"
+  // one decodes picture but no sound: the verdict matches what the browser does.
   for (const [name, want] of Object.entries(expected)) {
-    if (want !== "direct") continue;
+    if (want === "no") continue;
     const r = await page.evaluate(
       (id) =>
         new Promise((ok) => {
@@ -66,7 +71,8 @@ const check = (ok, what) => {
         }),
       byName[name].id,
     );
-    check(!r.err && r.frames > 0 && r.audio > 0 && r.t >= 10, `${name} plays after a seek: ${JSON.stringify(r)}`);
+    const sound = want === "direct" ? r.audio > 0 : r.audio === 0;
+    check(!r.err && r.frames > 0 && sound && r.t >= 10, `${name} plays after a seek, ${want === "direct" ? "with" : "without"} sound: ${JSON.stringify(r)}`);
   }
 
   // Subtitles: the sidecar and both embedded tracks as WebVTT.

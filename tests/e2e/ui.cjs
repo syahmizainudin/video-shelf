@@ -44,7 +44,8 @@ const check = (ok, what) => { console.log(`${ok ? "ok  " : "FAIL"} ${what}`); if
         const id = series.find((x) => x.title === "Test Show").id;
         const d = await (await fetch(`api/video/show?id=${id}`)).json();
         const eps = d.seasons.flatMap((x) => x.episodes);
-        return { series: id, ac3: eps.find((e) => e.name.includes("S01E03")).id, hevc: eps.find((e) => e.name.includes("S01E04")).id };
+        const by = (n) => eps.find((e) => e.name.includes(n)).id;
+        return { series: id, ac3: by("S01E03"), hevc: by("S01E04"), e5: by("S01E05"), next5: by("S02E01") };
       });
       process.env.SERIES_ID = String(ids.series);
       await page.goto(base + `#/play/${ids.ac3}`);
@@ -53,6 +54,22 @@ const check = (ok, what) => { console.log(`${ok ? "ok  " : "FAIL"} ${what}`); if
       await page.goto(base + `#/play/${ids.hevc}`);
       check(await seen("text=Can't play this in this browser yet"), "the HEVC episode says it can't play yet");
       await page.screenshot({ path: `${shots}/player-hevc.png` });
+      // At the end of an episode: the next one starts after the countdown...
+      const toEnd = async (id) => {
+        await page.goto(base + `#/play/${id}`);
+        await page.waitForSelector("video");
+        await page.waitForFunction(() => document.querySelector("video").readyState >= 1);
+        await page.evaluate(() => { const v = document.querySelector("video"); v.currentTime = v.duration - 1; v.play(); });
+        return seen("text=Next episode in");
+      };
+      check(await toEnd(ids.e5), "the countdown shows at the end");
+      await page.waitForFunction((h) => location.hash === h, `#/play/${ids.next5}`, { timeout: 13000 }).then(
+        () => check(true, "the next episode starts after it"), () => check(false, "the next episode starts after it"));
+      // ...and leaving during the countdown stops it.
+      await toEnd(ids.e5);
+      await page.click(".top a");
+      await page.waitForTimeout(11500);
+      check(page.url().endsWith(`#/series/${ids.series}`), `leaving during the countdown stays put (${page.url().split("#")[1]})`);
       // Folders dialog.
       await page.goto(base);
       await page.click("text=Folders");
