@@ -1,0 +1,809 @@
+"""The video library: folders to scan, the series, seasons and episodes in them, and progress per user.
+
+**Layout.** A series is a folder directly under a library folder (``Root/Show/``). Seasons are its
+``Season 1`` / ``S01`` / ``Specials`` subfolders, or the ``S01E02`` in a file's name, or none (anime
+numbered 1, 2, 3…). Video files directly in a library folder are grouped into series by the show name
+in their file names. Numbers come from ``names.parse``; a Kodi ``.nfo`` next to a file, or
+``tvshow.nfo`` in the series folder, wins over the name.
+
+**Never changes the user's video files.** Library folders are only read. What the library makes
+(thumbnails, WebVTT subtitles) goes in its own data folder, never next to a video.
+
+**ffprobe** runs during a scan, for new and changed files only (a file is known by its path, size and
+modification time), outside the database lock, with a timeout. A file ffprobe can't read is skipped
+and counted, never stored half-known.
+
+Removing a folder, or a file going missing, keeps its progress: the episode is marked missing and comes
+back with it when found again.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+from cbzwebp.core import natural_key, normalize_path
+
+from . import names, nfo
+from .probe import ProbeError, container_kind, run_ffprobe, summarize
+
+VIDEO_EXT = {".mp4", ".m4v", ".mkv", ".webm", ".mov", ".avi", ".ts", ".m2ts", ".wmv", ".ogv"}
+SUB_EXT = {".srt", ".vtt", ".ass", ".ssa"}
+IMAGE_EXT = (".jpg", ".jpeg", ".png", ".webp")
+POSTER_NAMES = ("poster", "folder", "cover", "show")
+SCAN_DEPTH = 6  # folders below a library folder searched for videos
+SKIP_DIRS = {"sample", "samples", "@eadir", "$recycle.bin", "system volume information"}
+WATCHED_AT = 0.9  # an episode counts as watched past this share of its length
+CONTINUE_MAX = 20
+IMAGE_MAX = 10 * 1024 * 1024  # bytes of one poster or thumbnail served
+SUB_MAX = 5 * 1024 * 1024  # bytes of one subtitle file read
+FFMPEG_TIMEOUT = 300  # seconds for one subtitle extraction or thumbnail (a big file on a slow disk)
+THUMB_WIDTH = 480
+
+MIGRATIONS = [
+    """CREATE TABLE roots (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, added_at REAL NOT NULL)""",
+    """CREATE TABLE series (
+           id INTEGER PRIMARY KEY,
+           root_id INTEGER REFERENCES roots(id) ON DELETE SET NULL,
+           key TEXT NOT NULL UNIQUE,         -- the series folder, or <root>/#<name> for loose files
+           folder TEXT NOT NULL,             -- where tvshow.nfo and the poster are looked for
+           title TEXT NOT NULL, year INTEGER, plot TEXT NOT NULL DEFAULT '',
+           genres TEXT NOT NULL DEFAULT '[]',
+           poster TEXT NOT NULL DEFAULT '',  -- a picture in folder, by file name
+           missing INTEGER NOT NULL DEFAULT 0,
+           added_at REAL NOT NULL, updated_at REAL NOT NULL)""",
+    """CREATE TABLE episodes (
+           id INTEGER PRIMARY KEY,
+           series_id INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE,
+           path TEXT NOT NULL UNIQUE,
+           size INTEGER NOT NULL, mtime REAL NOT NULL,
+           season INTEGER, episode INTEGER, episode_end INTEGER,
+           air_date TEXT NOT NULL DEFAULT '',
+           title TEXT NOT NULL DEFAULT '', plot TEXT NOT NULL DEFAULT '',
+           duration REAL NOT NULL DEFAULT 0,
+           probe TEXT NOT NULL,              -- probe.summarize() as JSON
+           sidecars TEXT NOT NULL DEFAULT '[]',  -- subtitle files next to it
+           thumb TEXT NOT NULL DEFAULT '',   -- a picture next to it, by file name
+           missing INTEGER NOT NULL DEFAULT 0,
+           added_at REAL NOT NULL, updated_at REAL NOT NULL)""",
+    """CREATE INDEX episodes_series ON episodes(series_id)""",
+    """CREATE TABLE progress (
+           user_id INTEGER NOT NULL,
+           episode_id INTEGER NOT NULL REFERENCES episodes(id) ON DELETE CASCADE,
+           position REAL NOT NULL DEFAULT 0, duration REAL NOT NULL DEFAULT 0,
+           watched INTEGER NOT NULL DEFAULT 0,
+           updated_at REAL NOT NULL,
+           PRIMARY KEY (user_id, episode_id))""",
+    """CREATE TABLE series_users (
+           user_id INTEGER NOT NULL,
+           series_id INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE,
+           favourite INTEGER NOT NULL DEFAULT 0,
+           PRIMARY KEY (user_id, series_id))""",
+]
+
+
+def default_db() -> Path:
+    base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+    return Path(base) / "video-shelf" / "video.db"
+
+
+def image_type(data: bytes) -> str | None:
+    """The MIME type of a raster picture by its first bytes; None for anything else (SVG included)."""
+    if data[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def _inside(path: Path, top: Path) -> bool:
+    try:
+        return path.resolve().is_relative_to(top.resolve())
+    except OSError:
+        return False
+
+
+def _sub_lang(stem: str, sub_stem: str) -> tuple[str, bool]:
+    """``Show.S01E02.en.forced`` next to ``Show.S01E02`` → ("en", True)."""
+    rest = sub_stem[len(stem) :].strip(" ._-").lower().split(".")
+    forced = "forced" in rest
+    lang = next((p for p in rest if p and p not in ("forced", "sdh", "cc", "default")), "")
+    return lang[:20], forced
+
+
+def episode_sort_key(e: dict) -> tuple:
+    season = e["season"]
+    s = 10**6 if season == 0 else (season if season is not None else 1)
+    n = e["episode"] if e["episode"] is not None else 10**6
+    return (s, e["air_date"] or "", n, natural_key(Path(e["path"]).name))
+
+
+class Library:
+    """``probe(path) -> summary`` defaults to ffprobe; tests pass their own."""
+
+    def __init__(
+        self,
+        db_path: str | Path,
+        data_dir: str | Path | None = None,
+        ffmpeg: str = "ffmpeg",
+        ffprobe: str = "ffprobe",
+        probe=None,
+    ):
+        path = Path(db_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.data_dir = Path(data_dir) if data_dir else path.parent / "video-shelf-data"
+        self.ffmpeg, self.ffprobe = ffmpeg, ffprobe
+        self._probe = probe or (lambda p: summarize(run_ffprobe(str(p), ffprobe)))
+        self._lock = threading.RLock()
+        self._scan_lock = threading.Lock()  # one scan at a time
+        self.scan_status = {"running": False, "done": 0, "total": 0, "last": None}
+        self._db = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
+        self._db.row_factory = sqlite3.Row
+        self._db.execute("PRAGMA foreign_keys=ON")
+        self._db.execute("PRAGMA journal_mode=WAL")
+        self._migrate()
+        try:
+            path.chmod(0o600)
+        except OSError:
+            pass
+
+    def _migrate(self) -> None:
+        with self._lock:
+            have = self._db.execute("PRAGMA user_version").fetchone()[0]
+            for i, step in enumerate(MIGRATIONS[have:], start=have + 1):
+                self._db.execute("BEGIN")
+                self._db.execute(step)
+                self._db.execute(f"PRAGMA user_version = {i}")
+                self._db.execute("COMMIT")
+
+    def close(self) -> None:
+        with self._lock:
+            self._db.close()
+
+    def _q(self, sql: str, args=()) -> list[sqlite3.Row]:
+        with self._lock:
+            return self._db.execute(sql, args).fetchall()
+
+    # ------------------------------------------------------------ folders
+    def roots(self) -> list[dict]:
+        rows = self._q(
+            """SELECT r.id, r.path,
+                      (SELECT count(*) FROM series s WHERE s.root_id = r.id AND s.missing = 0) AS series,
+                      (SELECT count(*) FROM episodes e JOIN series s ON s.id = e.series_id
+                        WHERE s.root_id = r.id AND e.missing = 0) AS episodes
+               FROM roots r ORDER BY r.path"""
+        )
+        return [dict(r) for r in rows]
+
+    def add_root(self, folder: str, scan: bool = True) -> dict:
+        path = normalize_path(str(folder))
+        if not path.is_dir():
+            raise ValueError(f"not a folder: {path}")
+        for r in self.roots():
+            other = Path(r["path"])
+            if path == other or other in path.parents or path in other.parents:
+                raise ValueError(f"{path} overlaps the library folder {other}")
+        with self._lock:
+            self._db.execute("INSERT INTO roots(path, added_at) VALUES (?, ?)", (str(path), time.time()))
+            root_id = self._db.execute("SELECT id FROM roots WHERE path = ?", (str(path),)).fetchone()[0]
+        if scan:
+            self.scan(root_id)
+        return next(r for r in self.roots() if r["id"] == root_id)
+
+    def remove_root(self, root_id: int) -> bool:
+        """Forget a folder. Its series and episodes are marked missing; progress is kept."""
+        with self._lock:
+            self._db.execute("BEGIN")
+            self._db.execute(
+                "UPDATE episodes SET missing = 1 WHERE series_id IN (SELECT id FROM series WHERE root_id = ?)",
+                (int(root_id),),
+            )
+            self._db.execute("UPDATE series SET missing = 1 WHERE root_id = ?", (int(root_id),))
+            gone = self._db.execute("DELETE FROM roots WHERE id = ?", (int(root_id),)).rowcount
+            self._db.execute("COMMIT")
+            return bool(gone)
+
+    # ------------------------------------------------------------ scanning
+    def _walk(self, top: Path):
+        """Video files under ``top``. Symlinks are followed only when they stay inside ``top``."""
+        stack = [(top, 0)]
+        while stack:
+            d, depth = stack.pop()
+            try:
+                entries = list(os.scandir(d))
+            except OSError:
+                continue
+            for e in entries:
+                if e.name.startswith("."):
+                    continue
+                p = Path(e.path)
+                try:
+                    if e.is_symlink() and not _inside(p, top):
+                        continue
+                    if e.is_dir():
+                        if depth < SCAN_DEPTH and e.name.lower() not in SKIP_DIRS:
+                            stack.append((p, depth + 1))
+                    elif e.is_file() and p.suffix.lower() in VIDEO_EXT:
+                        if not p.stem.lower().endswith(("-sample", ".sample")):
+                            yield p
+                except OSError:
+                    continue
+
+    def _place(self, root: Path, file: Path) -> dict:
+        """Where a file belongs: its series key, folder and name, and what its name says."""
+        rel = file.relative_to(root)
+        parsed = names.parse(file.stem)
+        if len(rel.parts) >= 2:
+            folder = root / rel.parts[0]
+            key, title = str(folder), names.tidy(rel.parts[0]) or rel.parts[0]
+            for part in rel.parts[1:-1]:
+                season = names.season_of_dir(part)
+                if season is not None:
+                    if parsed["season"] is None or season == 0:
+                        parsed["season"] = season
+                    break
+        else:
+            show = parsed["show"] or file.stem
+            folder, key, title = root, f"{root}/#{show.lower()}", show
+        return {**parsed, "key": key, "folder": folder, "series_title": title}
+
+    def _sidecars(self, file: Path) -> tuple[list[dict], str]:
+        """Subtitle files and a thumbnail next to a video, by file name."""
+        subs, thumb = [], ""
+        stem = file.stem
+        try:
+            entries = sorted(os.scandir(file.parent), key=lambda e: natural_key(e.name))
+        except OSError:
+            return subs, thumb
+        for e in entries:
+            if not e.name.startswith(stem) or e.name == file.name:
+                continue
+            p = Path(e.path)
+            ext = p.suffix.lower()
+            try:
+                if not e.is_file() or (e.is_symlink() and not _inside(p, file.parent)):
+                    continue
+            except OSError:
+                continue
+            if ext in SUB_EXT:
+                lang, forced = _sub_lang(stem, p.stem)
+                subs.append({"file": e.name, "lang": lang, "forced": forced, "codec": ext[1:]})
+            elif ext in IMAGE_EXT and p.stem in (stem, f"{stem}-thumb") and not thumb:
+                thumb = e.name
+        return subs, thumb
+
+    @staticmethod
+    def _poster(folder: Path) -> str:
+        for n in POSTER_NAMES:
+            for ext in IMAGE_EXT:
+                p = folder / f"{n}{ext}"
+                if p.is_file() and _inside(p, folder):
+                    return p.name
+        return ""
+
+    def scan(self, root_id: int | None = None, files: list[Path] | None = None) -> dict:
+        """Find videos in every folder (or one, or just ``files``). Returns counts: added, updated,
+        missing, unreadable. ``files`` adds or refreshes only those and marks nothing missing."""
+        with self._scan_lock:
+            self.scan_status.update(running=True, done=0, total=0)
+            try:
+                counts = self._scan(root_id, files)
+            finally:
+                self.scan_status["running"] = False
+            self.scan_status["last"] = counts
+            return counts
+
+    def _scan(self, root_id, files) -> dict:
+        counts = {"added": 0, "updated": 0, "missing": 0, "unreadable": 0}
+        roots = [r for r in self.roots() if root_id is None or r["id"] == root_id]
+        for r in roots:
+            top = Path(r["path"])
+            if files is not None:
+                found = [
+                    Path(f) for f in files if _inside(Path(f), top) and Path(f).suffix.lower() in VIDEO_EXT
+                ]
+                if not found:
+                    continue
+            else:
+                found = list(self._walk(top))
+            self.scan_status["total"] += len(found)
+            known = {
+                row["path"]: row for row in self._q("SELECT id, path, size, mtime, missing FROM episodes")
+            }
+            rows, seen = [], set()
+            for f in found:
+                seen.add(str(f))
+                try:
+                    st = f.stat()
+                except OSError:
+                    counts["unreadable"] += 1
+                    continue
+                old = known.get(str(f))
+                place = self._place(top, f)
+                place["_path"] = str(f)
+                subs, thumb = self._sidecars(f)
+                if old is not None and old["size"] == st.st_size and old["mtime"] == st.st_mtime:
+                    rows.append((place, None, st, subs, thumb))  # unchanged: names and sidecars only
+                else:
+                    try:
+                        summary = self._probe(f)  # outside the lock: it can take a while
+                    except ProbeError:
+                        counts["unreadable"] += 1
+                        self.scan_status["done"] += 1
+                        continue
+                    rows.append((place, summary, st, subs, thumb))
+                self.scan_status["done"] += 1
+            self._store(r["id"], rows, counts, known)
+            if files is None:
+                with self._lock:
+                    for path, row in known.items():
+                        if path not in seen and not row["missing"] and _inside(Path(path), top):
+                            self._db.execute("UPDATE episodes SET missing = 1 WHERE id = ?", (row["id"],))
+                            counts["missing"] += 1
+                    self._db.execute(
+                        """UPDATE series SET missing = 1 WHERE root_id = ? AND missing = 0 AND NOT EXISTS
+                           (SELECT 1 FROM episodes e WHERE e.series_id = series.id AND e.missing = 0)""",
+                        (r["id"],),
+                    )
+        return counts
+
+    def _store(self, root_id: int, rows: list, counts: dict, known: dict) -> None:
+        now = time.time()
+        series_info: dict[str, dict] = {}
+        for place, *_ in rows:
+            if place["key"] not in series_info:
+                info = {"title": place["series_title"], "year": None, "plot": "", "genres": []}
+                if not place["key"].split("/")[-1].startswith("#"):
+                    info.update({k: v for k, v in nfo.read_show(place["folder"]).items() if v})
+                info["poster"] = self._poster(place["folder"]) if "/#" not in place["key"] else ""
+                series_info[place["key"]] = info
+        with self._lock:
+            self._db.execute("BEGIN")
+            try:
+                ids = {}
+                for key, info in series_info.items():
+                    folder = next(p["folder"] for p, *_ in rows if p["key"] == key)
+                    vals = (
+                        info["title"],
+                        info["year"],
+                        info["plot"],
+                        json.dumps(info["genres"]),
+                        info["poster"],
+                    )
+                    cur = self._db.execute("SELECT id FROM series WHERE key = ?", (key,)).fetchone()
+                    if cur:
+                        self._db.execute(
+                            """UPDATE series SET root_id = ?, folder = ?, title = ?, year = ?, plot = ?, genres = ?,
+                               poster = ?, missing = 0, updated_at = ? WHERE id = ?""",
+                            (root_id, str(folder), *vals, now, cur[0]),
+                        )
+                        ids[key] = cur[0]
+                    else:
+                        ids[key] = self._db.execute(
+                            """INSERT INTO series(root_id, key, folder, title, year, plot, genres, poster, added_at,
+                               updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                            (root_id, key, str(folder), *vals, now, now),
+                        ).lastrowid
+                for place, summary, st, subs, thumb in rows:
+                    path = place["_path"]
+                    ep = nfo.read_episode(Path(path).with_suffix(".nfo"))
+                    fields = {
+                        "series_id": ids[place["key"]],
+                        "season": ep.get("season", place["season"]),
+                        "episode": ep.get("episode", place["episode"]),
+                        "episode_end": place["episode_end"],
+                        "air_date": ep.get("aired") or place["air_date"],
+                        "title": ep.get("title") or place["title"],
+                        "plot": ep.get("plot", ""),
+                        "sidecars": json.dumps(subs),
+                        "thumb": thumb,
+                    }
+                    old = known.get(path)
+                    if summary is not None:
+                        fields.update(
+                            size=st.st_size,
+                            mtime=st.st_mtime,
+                            duration=summary["duration"],
+                            probe=json.dumps(summary),
+                        )
+                    if old is None:
+                        cols = ["path", *fields, "added_at", "updated_at"]
+                        self._db.execute(
+                            f"INSERT INTO episodes({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
+                            (path, *fields.values(), now, now),
+                        )
+                        counts["added"] += 1
+                    else:
+                        sets = ", ".join(f"{k} = ?" for k in fields)
+                        self._db.execute(
+                            f"UPDATE episodes SET {sets}, missing = 0, updated_at = ? WHERE id = ?",
+                            (*fields.values(), now, old["id"]),
+                        )
+                        if summary is not None or old["missing"]:
+                            counts["updated"] += 1
+                self._db.execute("COMMIT")
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
+
+    def scan_file(self, path: str | Path) -> dict:
+        """Add or refresh one file (a finished download), if it is inside a library folder."""
+        p = Path(path)
+        for r in self.roots():
+            if _inside(p, Path(r["path"])):
+                return self.scan(r["id"], files=[p])
+        return {"added": 0, "updated": 0, "missing": 0, "unreadable": 0}
+
+    # ------------------------------------------------------------ reading
+    @staticmethod
+    def _series(row, user_row=None) -> dict:
+        return {
+            "id": row["id"],
+            "root_id": row["root_id"],
+            "title": row["title"],
+            "year": row["year"],
+            "plot": row["plot"],
+            "genres": json.loads(row["genres"]),
+            "has_poster": True,  # the poster falls back to an episode's thumbnail
+            "folder": row["folder"],
+            "favourite": bool(user_row["favourite"]) if user_row else False,
+        }
+
+    @staticmethod
+    def _episode(row, prog=None) -> dict:
+        probe = json.loads(row["probe"])
+        p = Path(row["path"])
+        return {
+            "id": row["id"],
+            "series_id": row["series_id"],
+            "season": row["season"],
+            "episode": row["episode"],
+            "episode_end": row["episode_end"],
+            "air_date": row["air_date"],
+            "title": row["title"],
+            "plot": row["plot"],
+            "duration": row["duration"],
+            "path": row["path"],
+            "name": p.name,
+            "container": container_kind(probe["container"], p.suffix),
+            "video": probe["video"],
+            "audio": probe["audio"],
+            "subs": Library._subs(probe, json.loads(row["sidecars"])),
+            "position": prog["position"] if prog else 0,
+            "watched": bool(prog["watched"]) if prog else False,
+        }
+
+    @staticmethod
+    def _subs(probe: dict, sidecars: list) -> list[dict]:
+        """Subtitle tracks the page can offer: ``x<n>`` files next to the video, ``s<n>`` embedded."""
+        out = []
+        for i, s in enumerate(sidecars):
+            out.append(
+                {
+                    "track": f"x{i}",
+                    "lang": s["lang"],
+                    "title": s["file"],
+                    "forced": s["forced"],
+                    "codec": s["codec"],
+                    "text": True,
+                    "default": False,
+                }
+            )
+        for i, s in enumerate(probe.get("subs", [])):
+            out.append(
+                {
+                    "track": f"s{i}",
+                    "lang": s["lang"],
+                    "title": s["title"],
+                    "forced": s["forced"],
+                    "codec": s["codec"],
+                    "text": s["text"],
+                    "default": s["default"],
+                }
+            )
+        return out
+
+    @staticmethod
+    def _in(column: str, visible) -> tuple[str, tuple]:
+        if visible is None:
+            return "", ()
+        ids = tuple(sorted(int(v) for v in visible))
+        if not ids:
+            return " AND 0", ()
+        return f" AND {column} IN ({','.join('?' * len(ids))})", ids
+
+    def series_list(self, user_id: int | None = None, visible=None, q: str = "") -> list[dict]:
+        """Present series with episode counts and, for ``user_id``, favourite and watched counts.
+        ``visible``: the library folder ids the user may see, or None for all."""
+        where, args = self._in("s.root_id", visible)
+        rows = self._q(
+            f"""SELECT s.*, count(e.id) AS episodes,
+                       sum(CASE WHEN p.watched = 1 THEN 1 ELSE 0 END) AS watched,
+                       max(e.added_at) AS last_added,
+                       coalesce(u.favourite, 0) AS favourite
+                FROM series s JOIN episodes e ON e.series_id = s.id AND e.missing = 0
+                LEFT JOIN progress p ON p.episode_id = e.id AND p.user_id = ?
+                LEFT JOIN series_users u ON u.series_id = s.id AND u.user_id = ?
+                WHERE s.missing = 0{where} GROUP BY s.id""",
+            (user_id, user_id, *args),
+        )
+        out = []
+        needle = q.strip().lower()
+        for r in rows:
+            if needle and needle not in r["title"].lower():
+                continue
+            d = self._series(r, r)
+            d.update(episodes=r["episodes"], watched=r["watched"] or 0, last_added=r["last_added"])
+            out.append(d)
+        out.sort(key=lambda d: natural_key(d["title"].lower()))
+        return out
+
+    def _series_row(self, series_id: int, visible) -> sqlite3.Row:
+        where, args = self._in("root_id", visible)
+        rows = self._q(f"SELECT * FROM series WHERE id = ? AND missing = 0{where}", (int(series_id), *args))
+        if not rows:
+            raise KeyError(series_id)
+        return rows[0]
+
+    def show(self, series_id: int, user_id: int | None = None, visible=None) -> dict:
+        """A series with its episodes in order, grouped by season, with ``user_id``'s progress."""
+        row = self._series_row(series_id, visible)
+        fav = self._q(
+            "SELECT favourite FROM series_users WHERE user_id = ? AND series_id = ?", (user_id, row["id"])
+        )
+        d = self._series(row, fav[0] if fav else None)
+        eps = self.episodes_of(row["id"], user_id)
+        seasons: dict = {}
+        for e in eps:
+            seasons.setdefault(e["season"], []).append(e)
+        d["seasons"] = [{"season": k, "episodes": v} for k, v in seasons.items()]
+        d["next"] = self._continue_in(eps)
+        return d
+
+    def episodes_of(self, series_id: int, user_id: int | None = None) -> list[dict]:
+        rows = self._q(
+            """SELECT e.*, p.position, p.watched FROM episodes e
+               LEFT JOIN progress p ON p.episode_id = e.id AND p.user_id = ?
+               WHERE e.series_id = ? AND e.missing = 0""",
+            (user_id, int(series_id)),
+        )
+        eps = [self._episode(r, r if r["position"] is not None else None) for r in rows]
+        eps.sort(key=episode_sort_key)
+        return eps
+
+    def episode(self, episode_id: int, user_id: int | None = None, visible=None) -> dict:
+        where, args = self._in("s.root_id", visible)
+        rows = self._q(
+            f"""SELECT e.*, p.position, p.watched, s.title AS series_title FROM episodes e
+                JOIN series s ON s.id = e.series_id
+                LEFT JOIN progress p ON p.episode_id = e.id AND p.user_id = ?
+                WHERE e.id = ? AND e.missing = 0 AND s.missing = 0{where}""",
+            (user_id, int(episode_id), *args),
+        )
+        if not rows:
+            raise KeyError(episode_id)
+        r = rows[0]
+        d = self._episode(r, r if r["position"] is not None else None)
+        d["series_title"] = r["series_title"]
+        eps = self.episodes_of(r["series_id"], user_id)
+        ids = [e["id"] for e in eps]
+        i = ids.index(r["id"])
+        d["prev_id"] = ids[i - 1] if i > 0 else None
+        d["next_id"] = ids[i + 1] if i + 1 < len(ids) else None
+        return d
+
+    def file_of(self, episode_id: int, visible=None) -> Path:
+        """The video file for an episode id: the only way a file is found, never by a path from a request."""
+        return Path(self.episode(episode_id, visible=visible)["path"])
+
+    # ------------------------------------------------------------ progress
+    @staticmethod
+    def _continue_in(eps: list[dict]) -> int | None:
+        """Where to carry on in a series: the last episode started and not finished, else the one
+        after the last watched, else the first."""
+        if not eps:
+            return None
+        last = None
+        for i, e in enumerate(eps):
+            if e["watched"] or e["position"] > 0:
+                last = i
+        if last is None:
+            return eps[0]["id"]
+        if not eps[last]["watched"]:
+            return eps[last]["id"]
+        rest = [e for e in eps[last + 1 :] if not e["watched"]]
+        return rest[0]["id"] if rest else None
+
+    def set_progress(self, user_id: int, episode_id: int, position: float, duration: float) -> dict:
+        position, duration = max(float(position), 0.0), max(float(duration), 0.0)
+        with self._lock:
+            row = self._db.execute(
+                "SELECT duration FROM episodes WHERE id = ?", (int(episode_id),)
+            ).fetchone()
+            if row is None:
+                raise KeyError(episode_id)
+            length = duration or row["duration"]
+            watched = 1 if length and position >= WATCHED_AT * length else 0
+            self._db.execute(
+                """INSERT INTO progress(user_id, episode_id, position, duration, watched, updated_at)
+                   VALUES (?,?,?,?,?,?) ON CONFLICT(user_id, episode_id) DO UPDATE SET
+                   position = excluded.position, duration = excluded.duration,
+                   watched = max(progress.watched, excluded.watched), updated_at = excluded.updated_at""",
+                (user_id, int(episode_id), 0 if watched else position, length, watched, time.time()),
+            )
+        return {"watched": bool(watched)}
+
+    def set_watched(self, user_id: int, episode_ids, on: bool) -> int:
+        ids = [int(i) for i in episode_ids]
+        now = time.time()
+        with self._lock:
+            self._db.execute("BEGIN")
+            n = 0
+            for i in ids:
+                if not self._db.execute("SELECT 1 FROM episodes WHERE id = ?", (i,)).fetchone():
+                    continue
+                if on:
+                    self._db.execute(
+                        """INSERT INTO progress(user_id, episode_id, position, watched, updated_at) VALUES (?,?,0,1,?)
+                           ON CONFLICT(user_id, episode_id) DO UPDATE SET position = 0, watched = 1,
+                           updated_at = excluded.updated_at""",
+                        (user_id, i, now),
+                    )
+                else:
+                    self._db.execute(
+                        "DELETE FROM progress WHERE user_id = ? AND episode_id = ?", (user_id, i)
+                    )
+                n += 1
+            self._db.execute("COMMIT")
+        return n
+
+    def set_favourite(self, user_id: int, series_id: int, on: bool) -> None:
+        with self._lock:
+            if not self._db.execute("SELECT 1 FROM series WHERE id = ?", (int(series_id),)).fetchone():
+                raise KeyError(series_id)
+            self._db.execute(
+                """INSERT INTO series_users(user_id, series_id, favourite) VALUES (?,?,?)
+                   ON CONFLICT(user_id, series_id) DO UPDATE SET favourite = excluded.favourite""",
+                (user_id, int(series_id), int(bool(on))),
+            )
+
+    def continue_watching(self, user_id: int | None, visible=None) -> list[dict]:
+        """Series the user is part way through, most recent first, each with the episode to play next."""
+        if user_id is None:
+            return []
+        where, args = self._in("s.root_id", visible)
+        rows = self._q(
+            f"""SELECT e.series_id, max(p.updated_at) AS at FROM progress p
+                JOIN episodes e ON e.id = p.episode_id JOIN series s ON s.id = e.series_id
+                WHERE p.user_id = ? AND e.missing = 0 AND s.missing = 0{where}
+                GROUP BY e.series_id ORDER BY at DESC LIMIT ?""",
+            (user_id, *args, CONTINUE_MAX),
+        )
+        out = []
+        for r in rows:
+            eps = self.episodes_of(r["series_id"], user_id)
+            nxt = self._continue_in(eps)
+            if nxt is None:
+                continue
+            e = next(x for x in eps if x["id"] == nxt)
+            title = self._q("SELECT title FROM series WHERE id = ?", (r["series_id"],))[0]["title"]
+            out.append({"series_id": r["series_id"], "series_title": title, "episode": e})
+        return out
+
+    # ------------------------------------------------------------ pictures and subtitles
+    @staticmethod
+    def _read_image(path: Path) -> tuple[bytes, str] | None:
+        try:
+            if path.stat().st_size > IMAGE_MAX:
+                return None
+            data = path.read_bytes()
+        except OSError:
+            return None
+        kind = image_type(data)
+        return (data, kind) if kind else None
+
+    def thumb(self, episode_id: int, visible=None) -> tuple[bytes, str] | None:
+        """An episode's picture: one next to the file, else a frame ffmpeg takes 10% in, kept in the
+        data folder."""
+        e = self.episode(episode_id, visible=visible)
+        rows = self._q("SELECT thumb, mtime FROM episodes WHERE id = ?", (e["id"],))
+        video = Path(e["path"])
+        if rows[0]["thumb"]:
+            got = self._read_image(video.parent / rows[0]["thumb"])
+            if got:
+                return got
+        out = self.data_dir / "thumbs" / f"{e['id']}-{int(rows[0]['mtime'])}.jpg"
+        if not out.is_file():
+            out.parent.mkdir(parents=True, exist_ok=True)
+            tmp = out.with_suffix(f".{threading.get_ident()}.tmp.jpg")
+            at = max(e["duration"] * 0.1, 0)
+            cmd = [
+                self.ffmpeg,
+                "-v",
+                "error",
+                "-y",
+                "-ss",
+                f"{at:.2f}",
+                "-i",
+                str(video),
+                "-frames:v",
+                "1",
+                "-vf",
+                f"scale={THUMB_WIDTH}:-2",
+                "-q:v",
+                "5",
+                str(tmp),
+            ]
+            try:
+                subprocess.run(cmd, capture_output=True, timeout=FFMPEG_TIMEOUT, check=True)
+                os.replace(tmp, out)
+            except (OSError, subprocess.SubprocessError):
+                tmp.unlink(missing_ok=True)
+                return None
+        return self._read_image(out)
+
+    def poster(self, series_id: int, visible=None) -> tuple[bytes, str] | None:
+        """The series' poster from its folder, else its first episode's thumbnail."""
+        row = self._series_row(series_id, visible)
+        if row["poster"]:
+            got = self._read_image(Path(row["folder"]) / row["poster"])
+            if got:
+                return got
+        eps = self.episodes_of(row["id"])
+        return self.thumb(eps[0]["id"], visible) if eps else None
+
+    def subtitle(self, episode_id: int, track: str, visible=None) -> bytes:
+        """A text subtitle track as WebVTT (``x<n>``: a file next to the video, ``s<n>``: the n-th
+        embedded subtitle track), converted by ffmpeg and kept in the data folder."""
+        e = self.episode(episode_id, visible=visible)
+        tracks = {t["track"]: t for t in e["subs"]}
+        t = tracks.get(track)
+        if t is None:
+            raise KeyError(track)
+        if not t["text"]:
+            raise ValueError("this subtitle track is pictures, not text: it needs converting (not built yet)")
+        rows = self._q("SELECT mtime, sidecars FROM episodes WHERE id = ?", (e["id"],))
+        video = Path(e["path"])
+        out = self.data_dir / "subs" / f"{e['id']}-{track}-{int(rows[0]['mtime'])}.vtt"
+        if out.is_file():
+            return out.read_bytes()
+        if track.startswith("x"):
+            src = video.parent / json.loads(rows[0]["sidecars"])[int(track[1:])]["file"]
+            if not _inside(src, video.parent) or src.stat().st_size > SUB_MAX:
+                raise ValueError("subtitle file too big or outside the folder")
+            cmd = [self.ffmpeg, "-v", "error", "-i", str(src), "-f", "webvtt", "-"]
+        else:
+            cmd = [
+                self.ffmpeg,
+                "-v",
+                "error",
+                "-i",
+                str(video),
+                "-map",
+                f"0:s:{int(track[1:])}",
+                "-f",
+                "webvtt",
+                "-",
+            ]
+        try:
+            done = subprocess.run(cmd, capture_output=True, timeout=FFMPEG_TIMEOUT, check=True)
+        except (OSError, subprocess.SubprocessError) as ex:
+            raise ValueError(f"could not convert the subtitles: {ex}") from ex
+        out.parent.mkdir(parents=True, exist_ok=True)
+        tmp = out.with_suffix(f".{threading.get_ident()}.tmp")
+        tmp.write_bytes(done.stdout)
+        os.replace(tmp, out)
+        return done.stdout
+
+    def clear_cache(self) -> None:
+        """Remove what the library made (thumbnails, subtitles). Never touches a library folder."""
+        for sub in ("thumbs", "subs"):
+            shutil.rmtree(self.data_dir / sub, ignore_errors=True)

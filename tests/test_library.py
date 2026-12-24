@@ -1,0 +1,254 @@
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+from helpers import HAVE_FFMPEG, JPEG, CountingProbe, fake_probe, make_clip, video
+
+from videoshelf.library import Library
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name) / "lib"
+        self.root.mkdir()
+        self.probe = CountingProbe()
+        self.lib = Library(Path(self.tmp.name) / "db" / "video.db", probe=self.probe)
+
+    def tearDown(self):
+        self.lib.close()
+        self.tmp.cleanup()
+
+    def titles(self):
+        return {s["title"]: s for s in self.lib.series_list()}
+
+
+class ScanTests(Base):
+    def test_layout_seasons_and_loose_files(self):
+        show = self.root / "My Show"
+        video(show / "Season 01" / "My.Show.S01E02.mkv")
+        video(show / "Season 01" / "My.Show.S01E01.Pilot.mkv")
+        video(show / "Season 2" / "Episode 03.mkv")  # the folder gives the season
+        video(show / "Specials" / "My.Show.S01E99.mkv")  # Specials wins over the name
+        video(self.root / "[Grp] Anime - 01 [1080p].mkv")
+        video(self.root / "[Grp] Anime - 02 [1080p].mkv")
+        video(self.root / "[Grp] Other - 01.mp4")
+        counts = self.lib.add_root(str(self.root))
+        self.assertEqual((counts["series"], counts["episodes"]), (3, 7))
+        t = self.titles()
+        self.assertEqual(set(t), {"My Show", "Anime", "Other"})
+        eps = self.lib.episodes_of(t["My Show"]["id"])
+        self.assertEqual([(e["season"], e["episode"]) for e in eps], [(1, 1), (1, 2), (2, 3), (0, 99)])
+        self.assertEqual(eps[0]["title"], "Pilot")
+        self.assertEqual([e["episode"] for e in self.lib.episodes_of(t["Anime"]["id"])], [1, 2])
+
+    def test_unreadable_files_are_skipped_and_counted(self):
+        video(self.root / "S" / "S01E01.mkv", b"not a video")
+        video(self.root / "S" / "S01E02.mkv")
+        (self.root / "S" / "notes.txt").write_text("x")
+        self.lib.add_root(str(self.root))
+        self.assertEqual(self.lib.scan_status["last"]["unreadable"], 1)
+        self.assertEqual(self.titles()["S"]["episodes"], 1)
+
+    def test_only_changed_files_are_probed_again(self):
+        a = video(self.root / "S" / "S01E01.mkv")
+        video(self.root / "S" / "S01E02.mkv")
+        self.lib.add_root(str(self.root))
+        self.assertEqual(len(self.probe.calls), 2)
+        self.lib.scan()
+        self.assertEqual(len(self.probe.calls), 2)
+        a.write_bytes(b"video-changed!")
+        counts = self.lib.scan()
+        self.assertEqual(self.probe.calls[-1], "S01E01.mkv")
+        self.assertEqual(counts["updated"], 1)
+
+    def test_missing_keeps_progress_and_comes_back(self):
+        a = video(self.root / "S" / "S01E01.mkv")
+        self.lib.add_root(str(self.root))
+        ep = self.lib.episodes_of(self.titles()["S"]["id"])[0]
+        self.lib.set_progress(7, ep["id"], 100, 1440)
+        a.rename(a.with_suffix(".bak"))
+        self.assertEqual(self.lib.scan()["missing"], 1)
+        self.assertEqual(self.lib.series_list(), [])
+        a.with_suffix(".bak").rename(a)
+        self.lib.scan()
+        self.assertEqual(self.lib.episodes_of(self.titles()["S"]["id"], 7)[0]["position"], 100)
+
+    def test_remove_root_keeps_progress(self):
+        video(self.root / "S" / "S01E01.mkv")
+        root = self.lib.add_root(str(self.root))
+        ep = self.lib.episodes_of(self.titles()["S"]["id"])[0]
+        self.lib.set_watched(1, [ep["id"]], True)
+        self.assertTrue(self.lib.remove_root(root["id"]))
+        self.assertEqual(self.lib.series_list(), [])
+        self.lib.add_root(str(self.root))
+        self.assertTrue(self.lib.episodes_of(self.titles()["S"]["id"], 1)[0]["watched"])
+
+    def test_overlapping_folders_are_refused(self):
+        (self.root / "inner").mkdir()
+        self.lib.add_root(str(self.root))
+        with self.assertRaises(ValueError):
+            self.lib.add_root(str(self.root / "inner"))
+        with self.assertRaises(ValueError):
+            self.lib.add_root(str(self.root / "nope"))
+
+    def test_symlinks_out_of_the_folder_are_not_followed(self):
+        outside = Path(self.tmp.name) / "outside"
+        video(outside / "S01E01.mkv")
+        (self.root / "Linked").symlink_to(outside)
+        os.symlink(outside / "S01E01.mkv", self.root / "S01E09.mkv")
+        video(self.root / "Real" / "S01E01.mkv")
+        self.lib.add_root(str(self.root))
+        self.assertEqual(set(self.titles()), {"Real"})
+
+    def test_samples_and_hidden_files_are_skipped(self):
+        video(self.root / "S" / "S01E01.mkv")
+        video(self.root / "S" / "S01E01-sample.mkv")
+        video(self.root / "S" / "Sample" / "x.mkv")
+        video(self.root / "S" / ".S01E02.mkv")
+        self.lib.add_root(str(self.root))
+        self.assertEqual(self.titles()["S"]["episodes"], 1)
+
+    def test_nfo_and_sidecars(self):
+        show = self.root / "Folder Name"
+        video(show / "S01E01.mkv")
+        (show / "S01E01.en.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n")
+        (show / "S01E01.pt-BR.forced.ass").write_text("[Script Info]\n")
+        (show / "S01E01-thumb.jpg").write_bytes(JPEG)
+        (show / "poster.jpg").write_bytes(JPEG)
+        (show / "tvshow.nfo").write_text("<tvshow><title>Real Title</title><year>2001</year></tvshow>")
+        (show / "S01E01.nfo").write_text(
+            "<episodedetails><title>From NFO</title><episode>4</episode></episodedetails>"
+        )
+        self.lib.add_root(str(self.root))
+        s = self.titles()["Real Title"]
+        self.assertEqual(s["year"], 2001)
+        e = self.lib.episodes_of(s["id"])[0]
+        self.assertEqual((e["title"], e["episode"]), ("From NFO", 4))
+        self.assertEqual(
+            [(t["track"], t["lang"], t["forced"]) for t in e["subs"]],
+            [("x0", "en", False), ("x1", "pt-br", True), ("s0", "eng", False)],
+        )
+        self.assertEqual(self.lib.thumb(e["id"]), (JPEG, "image/jpeg"))
+        self.assertEqual(self.lib.poster(s["id"]), (JPEG, "image/jpeg"))
+
+    def test_a_fake_picture_is_not_served(self):
+        show = self.root / "S"
+        video(show / "S01E01.mkv")
+        (show / "poster.jpg").write_text("<svg xmlns='http://www.w3.org/2000/svg'/>")
+        (show / "S01E01.jpg").write_text("<svg/>")
+        self.lib.ffmpeg = "/nonexistent/ffmpeg"  # no fallback frame either
+        self.lib.add_root(str(self.root))
+        s = self.titles()["S"]
+        self.assertIsNone(self.lib.poster(s["id"]))
+
+    def test_scan_file(self):
+        video(self.root / "S" / "S01E01.mkv")
+        self.lib.add_root(str(self.root))
+        new = video(self.root / "S" / "S01E02.mkv")
+        elsewhere = video(Path(self.tmp.name) / "else" / "S01E03.mkv")
+        self.assertEqual(self.lib.scan_file(elsewhere)["added"], 0)
+        self.assertEqual(self.lib.scan_file(new)["added"], 1)
+        self.assertEqual(self.titles()["S"]["episodes"], 2)
+
+
+class ProgressTests(Base):
+    def setUp(self):
+        super().setUp()
+        for n in range(1, 4):
+            video(self.root / "S" / f"S01E0{n}.mkv")
+        self.lib.add_root(str(self.root))
+        self.sid = self.titles()["S"]["id"]
+        self.ids = [e["id"] for e in self.lib.episodes_of(self.sid)]
+
+    def test_watched_past_ninety_percent(self):
+        self.assertFalse(self.lib.set_progress(1, self.ids[0], 600, 1440)["watched"])
+        self.assertTrue(self.lib.set_progress(1, self.ids[0], 1300, 1440)["watched"])
+        e = self.lib.episodes_of(self.sid, 1)[0]
+        self.assertEqual((e["watched"], e["position"]), (True, 0))
+        self.lib.set_progress(1, self.ids[0], 30, 1440)  # rewatching never unwatches
+        self.assertTrue(self.lib.episodes_of(self.sid, 1)[0]["watched"])
+
+    def test_progress_is_per_user(self):
+        self.lib.set_progress(1, self.ids[1], 60, 1440)
+        self.assertEqual(self.lib.episodes_of(self.sid, 1)[1]["position"], 60)
+        self.assertEqual(self.lib.episodes_of(self.sid, 2)[1]["position"], 0)
+
+    def test_continue_watching(self):
+        self.assertEqual(self.lib.continue_watching(1), [])
+        self.assertEqual(self.lib.show(self.sid, 1)["next"], self.ids[0])
+        self.lib.set_progress(1, self.ids[0], 100, 1440)
+        self.assertEqual(self.lib.continue_watching(1)[0]["episode"]["id"], self.ids[0])
+        self.lib.set_watched(1, [self.ids[0]], True)
+        self.assertEqual(self.lib.continue_watching(1)[0]["episode"]["id"], self.ids[1])
+        self.lib.set_watched(1, self.ids, True)
+        self.assertEqual(self.lib.continue_watching(1), [])  # finished
+        self.assertEqual(self.lib.continue_watching(None), [])
+
+    def test_next_and_previous(self):
+        e = self.lib.episode(self.ids[1])
+        self.assertEqual((e["prev_id"], e["next_id"]), (self.ids[0], self.ids[2]))
+
+    def test_favourites(self):
+        self.lib.set_favourite(1, self.sid, True)
+        self.assertTrue(self.lib.series_list(1)[0]["favourite"])
+        self.assertFalse(self.lib.series_list(2)[0]["favourite"])
+        with self.assertRaises(KeyError):
+            self.lib.set_favourite(1, 999, True)
+
+    def test_visible_folders(self):
+        root_id = self.lib.roots()[0]["id"]
+        self.assertEqual(len(self.lib.series_list(visible={root_id})), 1)
+        self.assertEqual(self.lib.series_list(visible=set()), [])
+        with self.assertRaises(KeyError):
+            self.lib.episode(self.ids[0], visible=set())
+        with self.assertRaises(KeyError):
+            self.lib.show(self.sid, visible={root_id + 1})
+
+
+@unittest.skipUnless(HAVE_FFMPEG, "needs ffmpeg and ffprobe")
+class RealFfmpegTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name) / "lib"
+        make_clip(self.root / "Show" / "Show.S01E01.mkv")
+        self.lib = Library(Path(self.tmp.name) / "video.db")
+        self.lib.add_root(str(self.root))
+        self.ep = self.lib.episodes_of(self.lib.series_list()[0]["id"])[0]
+
+    def tearDown(self):
+        self.lib.close()
+        self.tmp.cleanup()
+
+    def test_probe(self):
+        self.assertEqual(self.ep["container"], "matroska")
+        self.assertEqual(self.ep["video"]["codec"], "h264")
+        self.assertTrue(self.ep["video"]["mime"].startswith("avc1."))
+        self.assertEqual(self.ep["audio"][0]["mime"], "mp4a.40.2")
+        self.assertAlmostEqual(self.ep["duration"], 2, delta=0.2)
+
+    def test_thumbnail_is_made_once_in_the_data_folder(self):
+        _, kind = self.lib.thumb(self.ep["id"])
+        self.assertEqual(kind, "image/jpeg")
+        made = list((self.lib.data_dir / "thumbs").iterdir())
+        self.assertEqual(len(made), 1)
+        self.assertEqual(sorted(p.name for p in (self.root / "Show").iterdir()), ["Show.S01E01.mkv"])
+
+    def test_embedded_subtitles_as_webvtt(self):
+        vtt = self.lib.subtitle(self.ep["id"], "s0")
+        self.assertTrue(vtt.startswith(b"WEBVTT"))
+        self.assertIn(b"Hello", vtt)
+        with self.assertRaises(KeyError):
+            self.lib.subtitle(self.ep["id"], "s9")
+
+    def test_fake_probe_matches_real_shape(self):
+        real = self.lib._probe(self.root / "Show" / "Show.S01E01.mkv")
+        p = self.root / "x.mkv"
+        p.write_bytes(b"video")
+        self.assertEqual(set(fake_probe(p)), set(real))
+        self.assertEqual(set(fake_probe(p)["video"]), set(real["video"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

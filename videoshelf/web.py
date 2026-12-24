@@ -1,0 +1,202 @@
+"""The page's endpoints, mounted at ``/api/video/`` on cbz-webp's console server.
+
+Videos are sent by cbz-webp's ``FileBody``: in chunks, with one ``Range`` request answered 206, which
+is what a ``<video>`` element needs to play and seek. A file is only ever found by its episode id.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+from cbzwebp.web import FileBody, serve
+
+from .library import Library
+
+HERE = Path(__file__).parent
+PREFIX = "/api/video/"
+# Permissions a host (harbor) can withhold through ``can``. Standalone, everything is allowed.
+WATCH, MANAGE = "video.watch", "video.manage"
+POST_NEEDS = {
+    "progress": WATCH,
+    "watched": WATCH,
+    "favourite": WATCH,
+    "add-root": MANAGE,
+    "remove-root": MANAGE,
+    "scan": MANAGE,
+}
+DENIED = {"error": "you don't have permission for this"}
+STREAM_TYPES = {
+    ".mp4": "video/mp4",
+    ".m4v": "video/mp4",
+    ".mov": "video/quicktime",
+    ".webm": "video/webm",
+    ".mkv": "video/x-matroska",  # what Chrome played in phase 0
+    ".ogv": "video/ogg",
+    ".avi": "video/x-msvideo",
+    ".ts": "video/mp2t",
+    ".m2ts": "video/mp2t",
+    ".wmv": "video/x-ms-wmv",
+}
+
+
+def page() -> bytes:
+    """The page: ``ui.html`` with the built ``app.js`` inlined (one file, no other requests)."""
+    html = (HERE / "ui.html").read_text()
+    app = (HERE / "app.js").read_text() if (HERE / "app.js").is_file() else ""
+    app = app.replace("</script", "<\\/script")  # a string in the code can't end the tag
+    return html.replace("<!--app-->", "<script>" + app + "</script>").encode()
+
+
+def _json(obj, status: int = 200) -> tuple[int, dict, bytes]:
+    return status, {"Content-Type": "application/json"}, json.dumps(obj).encode()
+
+
+class VideoAPI:
+    """``user_of()`` names the user a request acts for (progress and favourites are per user;
+    standalone it is 0; None is a guest, whose progress is answered but not saved).
+    ``can(permission)``: ``video.watch`` (browse, play, own progress), ``video.manage`` (folders,
+    scans). ``visible()``: the ids of the library folders the user may see, or None for all."""
+
+    def __init__(self, library: Library, user_of=None, can=None, visible=None):
+        self.lib = library
+        self.user_of = user_of or (lambda: 0)
+        self.can = can or (lambda permission: True)
+        self.visible = visible or (lambda: None)
+        self._scan_thread: threading.Thread | None = None
+
+    def _strip(self, d: dict) -> dict:
+        """Server paths only go to managers."""
+        if not self.can(MANAGE):
+            d.pop("folder", None)
+            d.pop("path", None)
+        return d
+
+    def state(self) -> dict:
+        watch, manage = self.can(WATCH), self.can(MANAGE)
+        st = self.lib.scan_status
+        return {
+            "video_can": {"watch": watch, "manage": manage},
+            "video_roots": self.lib.roots() if manage else [],
+            "video_scan": {
+                "running": st["running"],
+                "done": st["done"],
+                "total": st["total"],
+                "last": st["last"],
+            }
+            if manage
+            else None,
+        }
+
+    def get(self, action: str, query: dict):
+        if not self.can(WATCH):
+            return _json(DENIED, 403)
+        user, vis = self.user_of(), self.visible()
+        try:
+            if action == "series":
+                items = [self._strip(s) for s in self.lib.series_list(user, vis, query.get("q", ""))]
+                return _json(
+                    {
+                        "series": items,
+                        "continue": [self._cont(c) for c in self.lib.continue_watching(user, vis)],
+                    }
+                )
+            if action == "show":
+                d = self._strip(self.lib.show(int(query.get("id", "")), user, vis))
+                for season in d["seasons"]:
+                    season["episodes"] = [self._strip(e) for e in season["episodes"]]
+                return _json(d)
+            if action == "episode":
+                return _json(self._strip(self.lib.episode(int(query.get("id", "")), user, vis)))
+            if action == "stream":
+                path = self.lib.file_of(int(query.get("id", "")), vis)
+                ctype = STREAM_TYPES.get(path.suffix.lower(), "application/octet-stream")
+                return 200, {"Content-Type": ctype, "Cache-Control": "private, max-age=3600"}, FileBody(path)
+            if action in ("thumb", "poster"):
+                get = self.lib.thumb if action == "thumb" else self.lib.poster
+                got = get(int(query.get("id", "")), vis)
+                if got is None:
+                    return _json({"error": "no picture"}, 404)
+                data, ctype = got
+                return 200, {"Content-Type": ctype, "Cache-Control": "private, max-age=86400"}, data
+            if action == "subs":
+                data = self.lib.subtitle(int(query.get("id", "")), str(query.get("track", "")), vis)
+                return (
+                    200,
+                    {"Content-Type": "text/vtt; charset=utf-8", "Cache-Control": "private, max-age=86400"},
+                    data,
+                )
+        except KeyError:
+            return _json({"error": "not found"}, 404)
+        except ValueError as e:
+            return _json({"error": str(e) if action == "subs" else "a number id is needed"}, 400)
+        return _json({"error": "not found"}, 404)
+
+    def _cont(self, c: dict) -> dict:
+        self._strip(c["episode"])
+        return c
+
+    def post(self, action: str, body: dict):
+        need = POST_NEEDS.get(action)
+        if need is None:
+            return 404, {"error": "not found"}
+        if not self.can(need):
+            return 403, DENIED
+        user, vis = self.user_of(), self.visible()
+        try:
+            if action in ("progress", "watched", "favourite"):
+                if action == "favourite":
+                    self.lib.show(int(body["id"]), user, vis)  # 404 when it isn't visible
+                    if user is None:
+                        return 200, {"ok": True, "saved": False}  # a guest: answered, not saved
+                    self.lib.set_favourite(user, int(body["id"]), bool(body.get("on", True)))
+                    return 200, {"ok": True, "saved": True}
+                ids = body.get("ids") if action == "watched" else [body.get("id")]
+                if not isinstance(ids, list) or not ids:
+                    raise ValueError("ids must be a list of episode ids")
+                for i in ids:
+                    self.lib.episode(int(i), visible=vis)  # 404 when it isn't visible
+                if user is None:
+                    return 200, {"ok": True, "saved": False}
+                if action == "progress":
+                    got = self.lib.set_progress(
+                        user, int(body["id"]), body.get("position", 0), body.get("duration", 0)
+                    )
+                    return 200, {"ok": True, "saved": True, **got}
+                n = self.lib.set_watched(user, ids, bool(body.get("on", True)))
+                return 200, {"ok": True, "saved": True, "changed": n}
+            if action == "add-root":
+                return 200, self.lib.add_root(str(body.get("path", "")), scan=False) | {
+                    "scan": self._start_scan()
+                }
+            if action == "remove-root":
+                if not self.lib.remove_root(int(body["id"])):
+                    return 404, {"error": "no such folder"}
+                return 200, {"ok": True}
+            return 200, {"scan": self._start_scan()}  # scan
+        except KeyError:
+            return 404, {"error": "not found"}
+        except (TypeError, ValueError) as e:
+            return 400, {"error": str(e)}
+
+    def _start_scan(self) -> bool:
+        """Scans run in their own thread (thousands of files to probe); progress is in the state."""
+        if self._scan_thread is not None and self._scan_thread.is_alive():
+            return False
+        self._scan_thread = threading.Thread(target=self._scan, name="video-scan", daemon=True)
+        self._scan_thread.start()
+        return True
+
+    def _scan(self) -> None:
+        try:
+            self.lib.scan()
+        except Exception as e:  # noqa: BLE001 - a failed scan is a note, never a dead thread with a lost reason
+            self.lib.scan_status["last"] = {"error": str(e)}
+
+
+def serve_video(port: int, library: Library) -> tuple[ThreadingHTTPServer, VideoAPI]:
+    """This package's console: the video library page at /."""
+    api = VideoAPI(library)
+    return serve(port, page(), {PREFIX: api}), api
