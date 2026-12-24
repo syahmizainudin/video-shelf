@@ -56,8 +56,11 @@ class ApiTests(ApiBase):
         self.assertNotIn("path", d["seasons"][0]["episodes"][0])
         _, _, d = self.get("episode", id=self.eid)
         self.assertNotIn("path", d)
-        self.assertEqual(self.api.state()["video_roots"], [])
+        self.assertNotIn("video_roots", self.api.state())  # polled every second: no lists, no counts
         self.assertIsNone(self.api.state()["video_scan"])
+        self.assertEqual(self.get("roots")[0], 403)
+        self.perms = {"video.watch", "video.manage"}
+        self.assertEqual([r["path"] for r in self.get("roots")[2]["roots"]], [str(self.root)])
 
     def test_stream_is_a_file_body_found_by_id(self):
         status, headers, body = self.get("stream", id=self.eid)
@@ -73,7 +76,7 @@ class ApiTests(ApiBase):
         for action in ("series", "show", "episode", "stream", "thumb", "poster", "subs"):
             self.assertEqual(self.get(action, id=self.eid)[0], 403, action)
         self.assertEqual(self.api.post("progress", {"id": self.eid, "position": 5})[0], 403)
-        self.assertEqual(self.api.state()["video_can"], {"watch": False, "manage": False})
+        self.assertEqual(self.api.state()["video_can"], {"watch": False, "manage": False, "guest": False})
 
     def test_manage_actions_need_manage(self):
         self.perms = {"video.watch"}
@@ -111,6 +114,9 @@ class ApiTests(ApiBase):
         self.assertEqual(self.lib._q("SELECT count(*) FROM progress")[0][0], 0)
         self.assertEqual(self.lib._q("SELECT count(*) FROM series_users")[0][0], 0)
         self.assertEqual(self.get("series")[2]["continue"], [])
+        self.assertTrue(self.api.state()["video_can"]["guest"])  # the page hides favourites and watched
+        self.user = 0
+        self.assertFalse(self.api.state()["video_can"]["guest"])
 
     def test_scan_runs_in_its_own_thread(self):
         video(self.root / "S" / "S01E03.mkv")

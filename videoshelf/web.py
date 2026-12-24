@@ -75,11 +75,11 @@ class VideoAPI:
         return d
 
     def state(self) -> dict:
+        # Polled every second by a host: no queries here. Folders come from GET roots.
         watch, manage = self.can(WATCH), self.can(MANAGE)
         st = self.lib.scan_status
         return {
-            "video_can": {"watch": watch, "manage": manage},
-            "video_roots": self.lib.roots() if manage else [],
+            "video_can": {"watch": watch, "manage": manage, "guest": watch and self.user_of() is None},
             "video_scan": {
                 "running": st["running"],
                 "done": st["done"],
@@ -95,6 +95,10 @@ class VideoAPI:
             return _json(DENIED, 403)
         user, vis = self.user_of(), self.visible()
         try:
+            if action == "roots":
+                if not self.can(MANAGE):
+                    return _json(DENIED, 403)
+                return _json({"roots": self.lib.roots()})
             if action == "series":
                 items = [self._strip(s) for s in self.lib.series_list(user, vis, query.get("q", ""))]
                 return _json(

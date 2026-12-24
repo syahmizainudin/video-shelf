@@ -210,6 +210,34 @@ class ProgressTests(Base):
             self.lib.show(self.sid, visible={root_id + 1})
 
 
+class ScanStatusTests(Base):
+    def test_one_new_file_leaves_the_last_full_scan_shown(self):
+        video(self.root / "S" / "S01E01.mkv")
+        self.lib.add_root(str(self.root))
+        last = dict(self.lib.scan_status)
+        self.assertEqual(self.lib.scan_file(video(self.root / "S" / "S01E02.mkv"))["added"], 1)
+        self.assertEqual(self.lib.scan_status, last)
+        self.assertEqual(self.lib.scan_file(self.root / "S" / "notes.txt")["added"], 0)  # not a video
+
+    def test_close_stops_a_running_scan(self):
+        for n in range(1, 6):
+            video(self.root / "S" / f"S01E0{n}.mkv")
+        root = self.lib.add_root(str(self.root), scan=False)
+        probed = []
+
+        def slow_probe(path):
+            probed.append(path)
+            if len(probed) == 2:
+                self.lib._closed = True  # as close() does, from another thread
+            return fake_probe(path)
+
+        self.lib._probe = slow_probe
+        self.lib.scan(root["id"])
+        self.assertEqual(len(probed), 2)
+        self.lib._closed = False
+        self.assertEqual(self.lib.series_list(), [])  # nothing half-stored
+
+
 class FfmpegSlotTests(Base):
     def test_a_season_page_runs_at_most_two_ffmpegs_at_once(self):
         for n in range(1, 9):

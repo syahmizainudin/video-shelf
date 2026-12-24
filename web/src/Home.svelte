@@ -3,7 +3,7 @@
   import { onMount } from "svelte";
   import { video, epNumber } from "./api.js";
 
-  let { manage = false, onFolders } = $props();
+  let { manage = false, guest = false, onFolders } = $props();
   let series = $state([]);
   let cont = $state([]);
   let q = $state(localStorage.getItem("videoshelf.q") || "");
@@ -14,7 +14,7 @@
 
   const shown = $derived.by(() => {
     const needle = q.trim().toLowerCase();
-    let list = series.filter((s) => (!favOnly || s.favourite) && (!needle || s.title.toLowerCase().includes(needle)));
+    let list = series.filter((s) => (guest || !favOnly || s.favourite) && (!needle || s.title.toLowerCase().includes(needle)));
     if (sort === "added") list = [...list].sort((a, b) => (b.last_added || 0) - (a.last_added || 0));
     return list;
   });
@@ -56,7 +56,7 @@
 
 <div class="tools">
   <input type="search" placeholder="Search series" bind:value={q} aria-label="Search series" />
-  <label class="check"><input type="checkbox" bind:checked={favOnly} /> ★ Favourites</label>
+  {#if !guest}<label class="check"><input type="checkbox" bind:checked={favOnly} /> ★ Favourites</label>{/if}
   <select bind:value={sort} aria-label="Sort">
     <option value="title">Title</option>
     <option value="added">Recently added</option>

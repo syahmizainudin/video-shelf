@@ -1,6 +1,6 @@
 <script>
   // Library folders (video.manage): add, remove, rescan, and the scan's progress.
-  import { post, state as getState } from "./api.js";
+  import { post, video, state as getState } from "./api.js";
 
   let { onchange } = $props();
   let dlg;
@@ -18,8 +18,8 @@
 
   async function refresh() {
     try {
-      const s = await getState();
-      roots = s.video_roots || [];
+      const [s, r] = await Promise.all([getState(), video("roots")]);
+      roots = r.roots;
       scan = s.video_scan;
       clearTimeout(poll);
       if (scan && scan.running && dlg.open) poll = setTimeout(refresh, 1000);

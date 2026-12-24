@@ -57,7 +57,7 @@ Phase 1 decision: a file whose sound the browser can't play offers **Play withou
 - `can("video.watch")` gates every GET and the per-user POSTs; `can("video.manage")` gates folders and scans.
 - `visible()` gives the library folder ids the user may see, or None for all. Everything outside answers 404, as if it didn't exist.
 
-`/api/state` keys: `video_can`, `video_roots` (managers only), `video_scan` (managers only, else null). Lists are not in the state, because harbor polls it every second.
+`/api/state` keys: `video_can` (`watch`, `manage`, and `guest` for a signed-out visitor, whose page hides favourites and watched marks) and `video_scan` (managers only, else null). The state runs no queries, because harbor polls it every second: folders come from `GET roots` (managers only).
 
 ## Database and threads
 

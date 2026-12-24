@@ -4,7 +4,7 @@
   import { video, post, epNumber, seasonName, clock } from "./api.js";
   import { playable } from "./playable.js";
 
-  let { id } = $props();
+  let { id, guest = false } = $props(); // a guest's favourites and watched marks aren't kept
   let s = $state(null);
   let error = $state("");
   let open = $state(null); // the season shown
@@ -59,7 +59,7 @@
         {:else}
           <span class="note">All watched.</span>
         {/if}
-        <button onclick={toggleFav}>{s.favourite ? "★ Favourite" : "☆ Add to favourites"}</button>
+        {#if !guest}<button onclick={toggleFav}>{s.favourite ? "★ Favourite" : "☆ Add to favourites"}</button>{/if}
       </div>
     </div>
   </section>
@@ -75,7 +75,7 @@
   {#if season}
     <div class="seasonbar">
       <strong>{seasonName(season.season)}</strong>
-      <span>
+      <span hidden={guest}>
         <button class="small" onclick={() => markSeason(true)}>Mark season watched</button>
         <button class="small" onclick={() => markSeason(false)}>Mark unwatched</button>
       </span>
@@ -96,7 +96,7 @@
               <span class="bar"><i style={`width:${(100 * e.position) / e.duration}%`}></i></span>
             {/if}
           </div>
-          <button class="small" onclick={() => markOne(e)} title="Watched or not">{e.watched ? "✓" : "○"}</button>
+          <button class="small" hidden={guest} onclick={() => markOne(e)} title="Watched or not">{e.watched ? "✓" : "○"}</button>
         </li>
       {/each}
     </ul>

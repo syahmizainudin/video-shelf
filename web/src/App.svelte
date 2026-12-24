@@ -8,7 +8,7 @@
   import Folders from "./Folders.svelte";
 
   let route = $state(parse(location.hash));
-  let can = $state({ watch: false, manage: false });
+  let can = $state({ watch: false, manage: false, guest: false });
   let loaded = $state(false);
   let error = $state("");
   let folders = $state();
@@ -46,9 +46,9 @@
         {#if can.manage}<button onclick={() => folders.open()}>Folders</button>{/if}
       </header>
       {#if route.view === "series"}
-        {#key route.id}<Series id={route.id} />{/key}
+        {#key route.id}<Series id={route.id} guest={can.guest} />{/key}
       {:else}
-        {#key homeKey}<Home manage={can.manage} onFolders={() => folders.open()} />{/key}
+        {#key homeKey}<Home manage={can.manage} guest={can.guest} onFolders={() => folders.open()} />{/key}
       {/if}
     </div>
   {/if}

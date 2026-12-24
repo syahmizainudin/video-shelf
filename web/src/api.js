@@ -1,7 +1,15 @@
 // Talking to /api/video/ (relative, so it works standalone and framed in harbor at /video).
 
+// In a host with accounts (harbor), an expired session answers 401: go to its sign-in page.
+function signedOut(r) {
+  if (r.status !== 401) return false;
+  (window.top || window).location.href = "/login";
+  return true;
+}
+
 export async function get(path) {
   const r = await fetch(path, { credentials: "same-origin" });
+  if (signedOut(r)) throw new Error("sign in first");
   const body = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(body.error || `${r.status} ${r.statusText}`);
   return body;
@@ -15,6 +23,7 @@ export async function post(action, body = {}, opts = {}) {
     body: JSON.stringify(body),
     keepalive: !!opts.keepalive, // progress sent as the page closes
   });
+  if (!opts.keepalive && signedOut(r)) throw new Error("sign in first");
   const answer = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(answer.error || `${r.status} ${r.statusText}`);
   return answer;

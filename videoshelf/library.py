@@ -146,6 +146,7 @@ class Library:
         self._probe = probe or (lambda p: summarize(run_ffprobe(str(p), ffprobe)))
         self._lock = threading.RLock()
         self._scan_lock = threading.Lock()  # one scan at a time
+        self._closed = False  # set by close(): a running scan stops at the next file
         self._ffmpeg_slots = threading.BoundedSemaphore(FFMPEG_AT_ONCE)
         self._making: dict[Path, list] = {}  # output file -> [lock, waiters], so one file is made once
         self._making_lock = threading.Lock()
@@ -170,6 +171,9 @@ class Library:
                 self._db.execute("COMMIT")
 
     def close(self) -> None:
+        """Closes the database. A scan still running stops at its next file, and a request still
+        running gets an error, never a half-written row."""
+        self._closed = True
         with self._lock:
             self._db.close()
 
@@ -298,15 +302,17 @@ class Library:
         """Find videos in every folder (or one, or just ``files``). Returns counts: added, updated,
         missing, unreadable. ``files`` adds or refreshes only those and marks nothing missing."""
         with self._scan_lock:
+            if files is not None:  # one new file (a download): the last full scan's status stays
+                return self._scan(root_id, files, {"total": 0, "done": 0})
             self.scan_status.update(running=True, done=0, total=0)
             try:
-                counts = self._scan(root_id, files)
+                counts = self._scan(root_id, files, self.scan_status)
             finally:
                 self.scan_status["running"] = False
             self.scan_status["last"] = counts
             return counts
 
-    def _scan(self, root_id, files) -> dict:
+    def _scan(self, root_id, files, status: dict) -> dict:
         counts = {"added": 0, "updated": 0, "missing": 0, "unreadable": 0}
         roots = [r for r in self.roots() if root_id is None or r["id"] == root_id]
         for r in roots:
@@ -319,12 +325,14 @@ class Library:
                     continue
             else:
                 found = list(self._walk(top))
-            self.scan_status["total"] += len(found)
+            status["total"] += len(found)
             known = {
                 row["path"]: row for row in self._q("SELECT id, path, size, mtime, missing FROM episodes")
             }
             rows, seen = [], set()
             for f in found:
+                if self._closed:
+                    return counts
                 seen.add(str(f))
                 try:
                     st = f.stat()
@@ -342,10 +350,12 @@ class Library:
                         summary = self._probe(f)  # outside the lock: it can take a while
                     except ProbeError:
                         counts["unreadable"] += 1
-                        self.scan_status["done"] += 1
+                        status["done"] += 1
                         continue
                     rows.append((place, summary, st, subs, thumb))
-                self.scan_status["done"] += 1
+                status["done"] += 1
+            if self._closed:
+                return counts
             self._store(r["id"], rows, counts, known)
             if files is None:
                 with self._lock:
