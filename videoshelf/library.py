@@ -192,6 +192,10 @@ class Library:
         )
         return [dict(r) for r in rows]
 
+    def root_ids(self) -> set[int]:
+        """The folders' ids, without counts: cheap enough for every request (a host's ``visible``)."""
+        return {r["id"] for r in self._q("SELECT id FROM roots")}
+
     def add_root(self, folder: str, scan: bool = True) -> dict:
         path = normalize_path(str(folder))
         if not path.is_dir():

@@ -211,6 +211,11 @@ class ProgressTests(Base):
 
 
 class ScanStatusTests(Base):
+    def test_root_ids(self):
+        self.assertEqual(self.lib.root_ids(), set())
+        root = self.lib.add_root(str(self.root))
+        self.assertEqual(self.lib.root_ids(), {root["id"]})
+
     def test_one_new_file_leaves_the_last_full_scan_shown(self):
         video(self.root / "S" / "S01E01.mkv")
         self.lib.add_root(str(self.root))
