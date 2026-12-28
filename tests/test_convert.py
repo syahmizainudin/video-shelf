@@ -31,7 +31,7 @@ for _ in range(1000):
     time.sleep(0.02)
 if gate.read_text() == "fail":
     print("first line", file=sys.stderr)
-    sys.exit(src + ": broken")
+    sys.exit(f"{{src}} to {{out}}: broken")
 """
 
 
@@ -110,13 +110,21 @@ class JobTests(ConvertBase):
         self.finish(0, "fail")
         self.until_state(0, "failed")
         answer = self.ask(0)
-        self.assertIn("S01E01.ac3.mkv: broken", answer["error"])
-        self.assertNotIn(str(self.root), answer["error"])
+        self.assertIn("S01E01.ac3.mkv to ", answer["error"])
+        self.assertIn(": broken", answer["error"])
+        self.assertNotIn(str(self.dir), answer["error"])
         self.assertEqual(self.files(), [])
         self.finish(0)
         self.assertEqual(self.ask(0)["state"], "failed")  # not tried again by itself
         self.assertEqual(self.ask(0, retry=True)["state"], "waiting")
         self.until_state(0, "ready")
+
+    def test_a_cache_folder_that_cannot_be_used(self):
+        self.conv.folder.parent.mkdir(parents=True, exist_ok=True)
+        self.conv.folder.write_text("a file in its place")
+        self.until_state(0, "failed")
+        self.assertIn("can't use the folder", self.ask(0)["error"])
+        self.assertNotIn(str(self.dir), self.ask(0)["error"])
 
     def test_no_ffmpeg(self):
         self.conv.ffmpeg = str(self.dir / "none")
@@ -219,6 +227,17 @@ class GuestTests(ConvertBase):
         self.user = 1
         self.until_state(1, "running")  # a signed-in user wants it too
 
+    def test_a_user_does_not_queue_behind_guests(self):
+        self.user = None
+        self.until_state(0, "running")
+        self.ask(1)
+        self.user = 1
+        self.ask(2)  # asked last
+        self.finish(0)
+        self.until_state(2, "running")
+        self.user = None
+        self.assertEqual(self.ask(1)["state"], "waiting")
+
     def test_guests_can_be_kept_to_what_is_already_converted(self):
         self.conv.guest_streams = 0
         self.user = None
@@ -311,6 +330,25 @@ class RealConvertTests(unittest.TestCase):
                 self.assertEqual((a["codec_name"], a["channels"]), (codec, channels))
                 data = out.read_bytes()
                 self.assertLess(data.index(b"moov"), data.index(b"mdat"))  # plays before it's all read
+
+    def test_every_sound_the_page_copies_goes_in_an_mp4(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "lib"
+            encoders = {"aac": "aac", "mp3": "libmp3lame", "opus": "libopus", "flac": "flac", "eac3": "eac3"}
+            for name, encoder in encoders.items():
+                make_clip(root / "Show" / f"{name}.mkv", 1, ["-c:a", encoder])
+            lib = Library(Path(tmp) / "video.db")
+            self.addCleanup(lib.close)
+            lib.add_root(str(root))
+            for ep in lib.episodes_of(1):
+                codec = Path(ep["path"]).stem
+                end = time.monotonic() + 30
+                while (got := lib.converter.request(ep, "copy"))["state"] != "ready":
+                    self.assertNotEqual(got["state"], "failed", got)
+                    self.assertLess(time.monotonic(), end)
+                    time.sleep(0.05)
+                _, a = self.streams(lib.converter.file_of(ep, "copy"))
+                self.assertEqual(a["codec_name"], codec)
 
 
 if __name__ == "__main__":

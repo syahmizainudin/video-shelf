@@ -6,8 +6,8 @@ exact. A 24-minute 1080p episode takes seconds (copy) to a minute or two (sound 
 
 **Jobs.** A page asks for a copy and keeps asking until it's ready; those requests are also what keeps
 the job alive. A job nobody has asked about for ``IDLE`` seconds is stopped. At most ``streams`` run
-at once, and at most ``guest_streams`` that only guests want. A copy made ahead of time (the next
-episode) gives way to one somebody is waiting for.
+at once, and at most ``guest_streams`` that only guests want, which queue behind signed-in users'. A copy
+made ahead of time (the next episode) gives way to one somebody is waiting for.
 
 **The cache.** Copies are as big as the originals, so the folder has a size limit: the ones unused for
 longest go first, never one that is being watched. Finished copies are kept across restarts; an
@@ -197,7 +197,8 @@ class Converter:
                 elif job.state in ("waiting", "failed"):
                     del self._jobs[out]
         waiting = sorted(
-            (j for j in self._jobs.values() if j.state == "waiting"), key=lambda j: (j.ahead, j.created)
+            (j for j in self._jobs.values() if j.state == "waiting"),
+            key=lambda j: (j.ahead, j.guest, j.created),
         )
         for job in waiting:
             busy = [j for j in self._jobs.values() if j.state in ("running", "stopping")]
@@ -208,8 +209,11 @@ class Converter:
                 return
             try:
                 ok = self._make_room(job, busy)
-            except (OSError, ValueError) as e:
+            except ValueError as e:
                 self._fail(job, str(e))
+                continue
+            except OSError as e:  # its text would name the folder
+                self._fail(job, f"can't use the folder for converted files: {e.strerror or type(e).__name__}")
                 continue
             if ok:
                 self._launch(job)
@@ -313,8 +317,10 @@ class Converter:
             else:
                 job.part.unlink(missing_ok=True)
                 if job.state != "stopping":
-                    # A server path is only for managers, so it doesn't go to the page.
-                    why = said[-1].replace(str(job.src), job.src.name) if said else f"error {code}"
+                    # A server path is only for managers, so none goes to the page.
+                    why = said[-1] if said else f"error {code}"
+                    for path in (job.src, job.part):
+                        why = why.replace(str(path), path.name)
                     self._fail(job, f"ffmpeg couldn't convert this file: {why[:300]}")
                 elif job.requeue and not self._closed:
                     job.state, job.progress, job.requeue = "waiting", 0.0, False
