@@ -26,5 +26,6 @@ ff -f lavfi -i "color=c=0x000080:size=1280x720:rate=24:duration=20" -f lavfi -i 
 sub=(-i "$T/v.mkv" -i "$T/s.ass" -map 0 -map 1 -c copy -metadata:s:s:0 language=eng -disposition:s:0 default)
 ff "${sub[@]}" -attach "$FONT" -metadata:s:t mimetype=font/ttf "$S/Styled.Show.S01E01.mkv"  # its font attached
 ff "${sub[@]}" "$S/Styled.Show.S01E02.mkv"                                                  # its font missing
+ff "${sub[@]}" -c:a ac3 -attach "$FONT" -metadata:s:t mimetype=font/ttf "$S/Styled.Show.S01E04.mkv"  # and sound to convert
 cp "$T/v.mkv" "$S/Styled.Show.S01E03.mkv"
 iconv -t UTF-16 "$T/s.ass" > "$S/Styled.Show.S01E03.en.ass"                                 # a file next to it, UTF-16

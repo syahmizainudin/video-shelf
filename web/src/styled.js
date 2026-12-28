@@ -4,7 +4,9 @@
 import JASSUB from "jassub";
 import { url, video } from "./api.js";
 
-const VERSION = "2.5.38"; // JASSUB's: a new build must not meet the old one in the browser's cache
+// Which build of those files this page belongs to (web.page() fills it in), so that after an update the
+// browser's cache never mixes two.
+const BUILD = document.querySelector("meta[name=assets]")?.content || "";
 
 export function canStyle() {
   return Boolean(
@@ -15,10 +17,11 @@ export function canStyle() {
   );
 }
 
-const asset = (name) => url("asset", { name, v: VERSION });
+const asset = (name) => url("asset", { name, v: BUILD });
 
-/** Draws `track` over `el`. Resolves to a function that takes it away again; rejects when it can't start. */
-export async function drawStyled(el, episode, track, left) {
+/** Draws `track` over `el`. Resolves to a function that takes it away again; rejects when it can't start.
+ * `broke` is called if its worker fails later. */
+export async function drawStyled(el, episode, track, left, broke) {
   const { fonts } = await video("fonts", { id: episode }).catch(() => ({ fonts: [] })); // the default font draws it
   if (left()) return () => {};
   const wasmUrl = asset("wasm");
@@ -46,6 +49,7 @@ export async function drawStyled(el, episode, track, left) {
     drawn.destroy().catch(() => {});
     throw e;
   }
+  drawn._worker.addEventListener("error", () => left() || broke());
   if (el.paused && el.videoWidth) {
     // It draws with each new video frame, and a paused video has none.
     const now = { expectedDisplayTime: performance.now(), width: el.videoWidth, height: el.videoHeight, mediaTime: el.currentTime };

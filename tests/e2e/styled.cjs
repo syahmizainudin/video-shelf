@@ -108,6 +108,17 @@ const check = (ok, what) => {
   const c = await until(three, placed);
   check(placed(c), `an .ass file next to the video, UTF-16 (${say(c)})`);
 
+  // Sound that needs converting, with styled subtitles: over the converted copy, and over the file without sound.
+  const four = await open(eps[3]);
+  const d = await until(four, placed);
+  check((await four.evaluate(() => document.querySelector("video").src)).includes("/converted?") && placed(d), `on a converted copy (${say(d)})`);
+  const silent = await context.newPage();
+  await silent.route("**/api/video/convert", (r) => r.fulfill({ json: { state: "waiting", progress: 0 } }));
+  await silent.goto(`${base}#/play/${eps[3].id}`);
+  await silent.click('button:has-text("Play without sound now")');
+  const e = await until(silent, placed);
+  check((await silent.evaluate(() => document.querySelector("video").src)).includes("/stream?") && placed(e), `and played without sound (${say(e)})`);
+
   for (const name of ["worker", "wasm"]) {
     const page = await open(eps[0], (p) => p.context().route(`**/asset?name=${name}*`, (r) => r.abort()));
     await page.waitForFunction(() => document.body.innerText.includes("showing plain text"), null, { timeout: 15000 }).catch(() => {});

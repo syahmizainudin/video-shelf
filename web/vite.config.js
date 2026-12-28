@@ -2,11 +2,11 @@
 // into ui.html, so the page is one file with no outside requests.
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import { defineConfig } from "vite";
-import { alias, noFallbackUrls } from "./jassub-stubs.js";
+import { alias, noFallbackUrls, noStubbedPackages } from "./jassub-stubs.js";
 
 export default defineConfig({
   resolve: { alias },
-  plugins: [noFallbackUrls(), svelte({ compilerOptions: { css: "injected" } })],
+  plugins: [noStubbedPackages(), noFallbackUrls(), svelte({ compilerOptions: { css: "injected" } })],
   logLevel: "warn",
   build: {
     outDir: "../videoshelf",

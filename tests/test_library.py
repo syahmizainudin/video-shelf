@@ -330,7 +330,7 @@ class RealFfmpegTests(unittest.TestCase):
         font.write_bytes(b"\x00\x01\x00\x00" + b"glyphs" * 50)
         note.write_text("not a font")
         extra = ["-attach", str(font), "-metadata:s:t:0", "mimetype=font/ttf"]
-        extra += ["-metadata:s:t:0", "filename=../../evil.ttf"]
+        extra += ["-metadata:s:t:0", f"filename={tmp / 'evil.ttf'}"]
         extra += ["-attach", str(note), "-metadata:s:t:1", "mimetype=font/ttf"]
         extra += ["-attach", str(font), "-metadata:s:t:2", "mimetype=font/ttf"]  # the same one twice
         for n in (1, 2):

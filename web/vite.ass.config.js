@@ -3,7 +3,7 @@
 // The plain WebAssembly build is used everywhere: the "modern" one is as big again and isn't for every browser.
 import { copyFileSync } from "node:fs";
 import { defineConfig } from "vite";
-import { alias } from "./jassub-stubs.js";
+import { alias, noStubbedPackages } from "./jassub-stubs.js";
 
 const from = "node_modules/jassub/dist";
 const to = "../videoshelf/ass";
@@ -12,6 +12,7 @@ export default defineConfig({
   resolve: { alias },
   logLevel: "warn",
   plugins: [
+    noStubbedPackages(),
     {
       name: "copy-jassub",
       closeBundle() {

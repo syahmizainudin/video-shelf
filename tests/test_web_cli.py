@@ -171,6 +171,7 @@ class HttpTests(ApiBase):
             html = r.read().decode()
         self.assertIn("<title>Video</title>", html)
         self.assertNotIn("<!--app-->", html)
+        self.assertRegex(html, r'<meta name="assets" content="[0-9a-f]{12}">')
         self.assertNotIn("http://", html.replace("http://www.w3.org", ""))  # no outside requests
 
     def test_post_needs_json_and_origin(self):

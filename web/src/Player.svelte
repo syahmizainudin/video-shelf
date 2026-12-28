@@ -137,7 +137,7 @@
     let left = false;
     let stop = () => {};
     drawing = "starting";
-    drawStyled(el, ep.id, styled, () => left)
+    drawStyled(el, ep.id, styled, () => left, () => (drawing = "failed"))
       .then((remove) => {
         if (left) return remove();
         stop = remove;

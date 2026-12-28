@@ -6,6 +6,7 @@ is what a ``<video>`` element needs to play and seek. A file is only ever found 
 
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
 from http.server import ThreadingHTTPServer
@@ -56,6 +57,10 @@ def page() -> bytes:
     """The page: ``ui.html`` with the built ``app.js`` inlined (one file, no other requests)."""
     html = (HERE / "ui.html").read_text()
     app = (HERE / "app.js").read_text() if (HERE / "app.js").is_file() else ""
+    build = hashlib.sha256()
+    for name, _ in ASSETS.values():
+        build.update((HERE / "ass" / name).read_bytes())
+    html = html.replace("<!--assets-->", build.hexdigest()[:12])  # part of their addresses, for the cache
     app = app.replace("</script", "<\\/script")  # a string in the code can't end the tag
     return html.replace("<!--app-->", "<script>" + app + "</script>").encode()
 
