@@ -2,7 +2,7 @@
 
 Each release has a `## <version>` section. The release pipeline publishes that section as the GitHub release notes, and refuses to release a version without one.
 
-## Unreleased
+## 0.4.0
 
 - **Look series up online, off by default** (`ui --lookup anilist|tmdb|both`): plots, genres, years, original titles and posters from [AniList](https://anilist.co) (anime) and [TMDB](https://www.themoviedb.org), and from TMDB also episode titles and plots. Only the server asks, and it sends a series' title or an id from its `.nfo`, nothing else. TMDB needs your own API Read Access Token, in `VIDEO_SHELF_TMDB_KEY`.
 - What the files say always wins: `.nfo` details, a poster in the folder, and the series' title, which is never changed. An id in `tvshow.nfo` (TMDB, AniList, TVDB, IMDb) is used instead of a search.

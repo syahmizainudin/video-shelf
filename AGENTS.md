@@ -76,7 +76,7 @@ Removing a folder, or a file going missing, marks it `missing` and keeps its pro
 - **Their answers are somebody else's data:** size-capped, every field type-checked, descriptions reduced to text. Pictures only from `own_picture` hosts and only when `image_type` knows them. Links are built from the id, never taken from the answer.
 - **Their terms:** AniList: 30 requests a minute at the moment, obey `Retry-After`, no mass collection, not for a competing list or tracker service. TMDB: its logo (unmodified) and notice wherever its details show (`Credit.svelte`), nothing kept longer than six months (`KEEP`, `drop_old`).
 - **Pauses** (`Paused`) are for the service as a whole: told to wait, refused, unreachable. `LookupFailed` is about one series, which keeps what it had.
-- Tests use `tests/standin.py`, written from the services' documentation. Never ask the real ones from a test. AniList was tried by hand; TMDB hasn't been.
+- Tests use `tests/standin.py`, written from the services' documentation. Never ask the real ones from a test. Both were tried by hand before 0.4.0 (`tests/try_lookup.py`).
 
 ## What the browser can play
 
