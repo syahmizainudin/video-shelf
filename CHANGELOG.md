@@ -13,5 +13,5 @@ Each release has a `## <version>` section. The release pipeline publishes that s
   - `VideoAPI(user_of=, can=, visible=)` for a host such as harbor: `video.watch`, `video.manage`, folder visibility, and guests whose progress isn't saved.
   - Commands: `video-shelf ui`, `add`, `scan`, `roots`, `list`.
 - **For a host (harbor):** `/api/state` runs no queries: the folder list moved to `GET roots` (managers only). `video_can.guest` tells the page a signed-out visitor is watching, and it hides favourites and watched marks. A 401 (an expired session) sends the page to the host's `/login`.
-- `Library.root_ids()`: the folders' ids without counts, for a host's `visible`.
+- `Library.root_ids()` and `roots(counts=False)`: the folders without counts, for a host's `visible` and polled state.
 - Closing the library stops a running scan at its next file. Adding one new file (a finished download) no longer resets the scan progress shown in the Folders dialog.

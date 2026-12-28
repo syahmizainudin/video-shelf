@@ -182,7 +182,11 @@ class Library:
             return self._db.execute(sql, args).fetchall()
 
     # ------------------------------------------------------------ folders
-    def roots(self) -> list[dict]:
+    def roots(self, counts: bool = True) -> list[dict]:
+        """The folders, with how many series and episodes each holds (``counts=False``: id and path
+        only, cheap enough for a host's polled state)."""
+        if not counts:
+            return [dict(r) for r in self._q("SELECT id, path FROM roots ORDER BY path")]
         rows = self._q(
             """SELECT r.id, r.path,
                       (SELECT count(*) FROM series s WHERE s.root_id = r.id AND s.missing = 0) AS series,
