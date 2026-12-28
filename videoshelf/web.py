@@ -15,6 +15,7 @@ from pathlib import Path
 from cbzwebp.web import FileBody, serve
 
 from .library import Library
+from .lookup import Closed, Paused
 
 HERE = Path(__file__).parent
 PREFIX = "/api/video/"
@@ -28,6 +29,11 @@ POST_NEEDS = {
     "add-root": MANAGE,
     "remove-root": MANAGE,
     "scan": MANAGE,
+    # Online details (lookup.py). The first asks outside too: a POST, so another site can't cause it.
+    "lookup-search": MANAGE,
+    "lookup-set": MANAGE,
+    "lookup-clear": MANAGE,
+    "lookup-refresh": MANAGE,
 }
 DENIED = {"error": "you don't have permission for this"}
 STREAM_TYPES = {
@@ -60,6 +66,7 @@ def page() -> bytes:
     build = hashlib.sha256()
     for name, _ in ASSETS.values():
         build.update((HERE / "ass" / name).read_bytes())
+    html = html.replace("<!--tmdb-->", (HERE / "tmdb.svg").read_text().strip())  # its terms ask for the logo
     html = html.replace("<!--assets-->", build.hexdigest()[:12])  # part of their addresses, for the cache
     app = app.replace("</script", "<\\/script")  # a string in the code can't end the tag
     return html.replace("<!--app-->", "<script>" + app + "</script>").encode()
@@ -83,10 +90,11 @@ class VideoAPI:
         self._scan_thread: threading.Thread | None = None
 
     def _strip(self, d: dict) -> dict:
-        """Server paths only go to managers."""
+        """Server paths, and how the online lookup went, only go to managers."""
         if not self.can(MANAGE):
             d.pop("folder", None)
             d.pop("path", None)
+            d.pop("lookup", None)
         return d
 
     def state(self) -> dict:
@@ -103,6 +111,7 @@ class VideoAPI:
             }
             if manage
             else None,
+            "video_lookup": self.lib.lookup.state() if manage else None,
         }
 
     def get(self, action: str, query: dict):
@@ -225,6 +234,8 @@ class VideoAPI:
                     return 200, {"ok": True, "saved": True, **got}
                 n = self.lib.set_watched(user, ids, bool(body.get("on", True)))
                 return 200, {"ok": True, "saved": True, "changed": n}
+            if action.startswith("lookup-"):
+                return self._lookup(action, self.lib.show(int(body["id"]), user, vis)["id"], body)
             if action == "add-root":
                 return 200, self.lib.add_root(str(body.get("path", "")), scan=False) | {
                     "scan": self._start_scan()
@@ -238,6 +249,24 @@ class VideoAPI:
             return 404, {"error": "not found"}
         except (TypeError, ValueError) as e:
             return 400, {"error": str(e)}
+
+    def _lookup(self, action: str, sid: int, body: dict) -> tuple[int, dict]:
+        look = self.lib.lookup
+        try:
+            if action == "lookup-search":
+                return 200, look.search(sid, str(body.get("q", "")), str(body.get("provider", "")))
+            if action == "lookup-set":
+                return 200, {"ok": True, "title": look.pick(sid, str(body["provider"]), str(body["ref"]))}
+            if action == "lookup-clear":
+                look.clear(sid)
+            else:
+                look.refresh(sid)
+            return 200, {"ok": True}
+        except Paused as e:
+            minutes = max(round(e.seconds / 60), 1)
+            return 503, {"error": f"{e}: try again in about {minutes} minute{'' if minutes == 1 else 's'}"}
+        except Closed:
+            return 503, {"error": "shutting down"}
 
     def _start_scan(self) -> bool:
         """Scans run in their own thread (thousands of files to probe); progress is in the state."""

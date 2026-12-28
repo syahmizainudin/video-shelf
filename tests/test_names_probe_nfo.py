@@ -148,7 +148,7 @@ class NfoTests(unittest.TestCase):
         )
         self.assertEqual(
             nfo.read_show(self.dir),
-            {"title": "Show", "year": 2019, "plot": "P", "genres": ["Drama", "Comedy"]},
+            {"title": "Show", "year": 2019, "plot": "P", "genres": ["Drama", "Comedy"], "ids": {}},
         )
 
     def test_episode(self):

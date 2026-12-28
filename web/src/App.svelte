@@ -9,6 +9,7 @@
 
   let route = $state(parse(location.hash));
   let can = $state({ watch: false, manage: false, guest: false });
+  let lookup = $state(null); // the online lookup, for managers
   let loaded = $state(false);
   let error = $state("");
   let folders = $state();
@@ -25,6 +26,7 @@
     getState()
       .then((s) => {
         can = s.video_can || can;
+        lookup = s.video_lookup || null;
         loaded = true;
       })
       .catch((e) => (error = e.message));
@@ -46,9 +48,9 @@
         {#if can.manage}<button onclick={() => folders.open()}>Folders</button>{/if}
       </header>
       {#if route.view === "series"}
-        {#key route.id}<Series id={route.id} guest={can.guest} />{/key}
+        {#key route.id}<Series id={route.id} guest={can.guest} {lookup} />{/key}
       {:else}
-        {#key homeKey}<Home manage={can.manage} guest={can.guest} onFolders={() => folders.open()} />{/key}
+        {#key homeKey}<Home manage={can.manage} guest={can.guest} {lookup} onFolders={() => folders.open()} />{/key}
       {/if}
     </div>
   {/if}

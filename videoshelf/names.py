@@ -33,6 +33,7 @@ _TAGS = re.compile(
     r"proper|repack|remux|multi|dual[ ._-]?audio)(?![a-z0-9])",
     re.I,
 )
+_YEAR = re.compile(r"[\[(]((?:19|20)\d\d)[\])]")
 _SEP = re.compile(r"[._]+")
 _DOTS = str.maketrans("._", "  ")
 
@@ -48,6 +49,12 @@ def tidy(text: str) -> str:
     if m:
         text = text[: m.start()]
     return re.sub(r"\s+", " ", text).strip(" -–—.,")
+
+
+def year_of(name: str) -> int | None:
+    """The year in brackets in a folder's or file's name: ``Show (2019)``."""
+    m = _YEAR.search(name)
+    return int(m.group(1)) if m else None
 
 
 def season_of_dir(name: str) -> int | None:

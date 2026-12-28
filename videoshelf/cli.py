@@ -11,6 +11,7 @@ import webbrowser
 
 from . import __version__
 from .library import Library, default_db
+from .lookup import CHOICES
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -40,6 +41,13 @@ def build_parser() -> argparse.ArgumentParser:
     u.add_argument(
         "--cache-gb", type=float, default=20, help="most space converted files may take, in GB (default 20)"
     )
+    u.add_argument(
+        "--lookup",
+        choices=tuple(CHOICES),
+        default="off",
+        help="look series up online: AniList (anime), TMDB (its API Read Access Token in "
+        "$VIDEO_SHELF_TMDB_KEY) or both. Sends the series' titles, nothing else (default off)",
+    )
     a = sub.add_parser("add", help="add a folder of series and scan it")
     a.add_argument("folder")
     sub.add_parser("scan", help="rescan every folder for new, changed and missing videos")
@@ -67,7 +75,17 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
     try:
-        lib = Library(args.db, ffmpeg=args.ffmpeg, ffprobe=args.ffprobe)
+        lookup = args.lookup if args.cmd == "ui" else "off"
+        key = os.environ.get("VIDEO_SHELF_TMDB_KEY", "").strip() if lookup in ("tmdb", "both") else ""
+        if lookup in ("tmdb", "both") and not key:
+            print(
+                "video-shelf: TMDB needs its API Read Access Token in VIDEO_SHELF_TMDB_KEY", file=sys.stderr
+            )
+            return 2
+        lib = Library(args.db, ffmpeg=args.ffmpeg, ffprobe=args.ffprobe, lookup=lookup, tmdb_key=key)
+    except ValueError as e:
+        print(f"video-shelf: {e}", file=sys.stderr)
+        return 2
     except OSError as e:
         print(f"video-shelf: cannot open {args.db}: {e}", file=sys.stderr)
         return 2
@@ -125,7 +143,9 @@ def cmd_ui(lib: Library, args) -> int:
     url = f"http://127.0.0.1:{args.port}/"
     print(f"video-shelf: {url}  (Ctrl+C to stop)", flush=True)
     if not args.no_scan and lib.roots():
-        api._start_scan()
+        api._start_scan()  # the online lookup follows the scan
+    else:
+        lib.lookup.kick()
 
     def stop(*_):
         raise KeyboardInterrupt

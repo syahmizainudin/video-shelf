@@ -1,0 +1,33 @@
+const { chromium } = require(process.env.PLAYWRIGHT);
+const [port, dir] = process.argv.slice(2); const base = `http://127.0.0.1:${port}/`;
+let bad = 0; const check = (ok, w) => { console.log(`${ok ? "ok  " : "FAIL"} ${w}`); if (!ok) bad++; };
+(async () => {
+  const b = await chromium.launch(process.env.CHROME ? { executablePath: process.env.CHROME } : { channel: "chrome" }).catch(() => chromium.launch());
+  const ctx = await b.newContext({ viewport: { width: 1000, height: 800 } }); const p = await ctx.newPage();
+  const errs = [], out = [];
+  p.on("pageerror", (e) => errs.push(e.message)); p.on("request", (r) => { if (!r.url().startsWith(base) && !/^(data|blob):/.test(r.url())) out.push(r.url()); });
+  await p.goto(base); await p.waitForSelector(".card");
+  for (let i = 0; i < 40 && !(await p.locator("text=Needs a match (").count()); i++) { await p.waitForTimeout(250); await p.reload(); await p.waitForSelector(".card"); }
+  check(await p.locator("text=Needs a match (1)").count() === 1, "home: one series needs a match");
+  check(await p.locator(".credit svg").isVisible(), "home: TMDB logo and notice");
+  await p.screenshot({ path: `${dir}/home.png`, fullPage: true });
+  await p.fill('input[type="search"]', "hafen"); check(await p.locator(".card").count() === 1, "found by its original title"); await p.fill('input[type="search"]', "");
+  await p.check("text=Needs a match ("); check(await p.locator(".card").count() === 1, "filter shows only it");
+  await p.click(".card"); await p.click("text=Find a match"); await p.waitForSelector("dialog[open] li a");
+  check((await p.locator("dialog[open] li").count()) === 2, "two candidates");
+  await p.screenshot({ path: `${dir}/match.png` });
+  await p.locator("dialog[open] li", { hasText: "(2019)" }).locator("button").click();
+  await p.waitForSelector("h2:has-text('(2019)')");
+  check(await p.locator(".plot").first().textContent().then((t) => t.includes("Bold heroes.")), "picked: plot shown");
+  check(await p.locator(".credit").textContent().then((t) => t.includes("AniList") && !t.includes("endorsed")), "credit names AniList only");
+  check(await p.locator("img.poster").evaluate((i) => i.src.includes("&v=") && i.naturalWidth > 0), "poster from the server");
+  await p.screenshot({ path: `${dir}/series.png` });
+  await p.click("text=Online details"); await p.waitForSelector("dialog[open] li a"); await p.click("text=Don't look this up");
+  await p.waitForFunction(() => !document.querySelector(".credit")); check(true, "cleared: details gone");
+  await p.goto(base); await p.waitForSelector(".card"); await p.locator(".card", { hasText: "Harbour" }).click(); await p.waitForSelector(".credit");
+  check(await p.locator(".credit").textContent().then((t) => t.includes("not endorsed, certified")), "TMDB notice on the series");
+  check(await p.locator(".eps .t").first().textContent().then((t) => t.includes("T1x1")), "episode title from TMDB");
+  await p.emulateMedia({ colorScheme: "dark" }); await p.screenshot({ path: `${dir}/tmdb-dark.png` });
+  check(!errs.length, `no page errors ${errs}`); check(!out.length, `no outside requests ${out}`);
+  await b.close(); console.log(bad ? "FAILED" : "all passed"); process.exit(bad ? 1 : 0);
+})();

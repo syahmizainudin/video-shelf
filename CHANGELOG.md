@@ -2,6 +2,15 @@
 
 Each release has a `## <version>` section. The release pipeline publishes that section as the GitHub release notes, and refuses to release a version without one.
 
+## Unreleased
+
+- **Look series up online, off by default** (`ui --lookup anilist|tmdb|both`): plots, genres, years, original titles and posters from [AniList](https://anilist.co) (anime) and [TMDB](https://www.themoviedb.org), and from TMDB also episode titles and plots. Only the server asks, and it sends a series' title or an id from its `.nfo`, nothing else. TMDB needs your own API Read Access Token, in `VIDEO_SHELF_TMDB_KEY`.
+- What the files say always wins: `.nfo` details, a poster in the folder, and the series' title, which is never changed. An id in `tvshow.nfo` (TMDB, AniList, TVDB, IMDb) is used instead of a search.
+- **Only a clear match is taken.** Otherwise the series says **Needs a match**, and whoever manages the library picks one, or turns the lookup off for that series.
+- Details are asked for again after 30 days, and dropped when nobody refreshed them for 180.
+- A year in a folder's name (`Show (2019)`) is shown and used for matching.
+- **For a host:** `Library(lookup=, tmdb_key=)`; `POST lookup-search`, `lookup-set`, `lookup-clear`, `lookup-refresh` under `video.manage`; the state key `video_lookup` (managers only). No new GETs. `Library.lookup.kick()` starts it when no scan runs at start-up.
+
 ## 0.3.0
 
 - **ASS subtitles keep their styles:** fonts attached to the video, colours, positions and effects, drawn over the picture by [JASSUB](https://github.com/ThaUnknown/jassub) 2.5.38. It works offline and looks up no fonts online. Where it can't start, the track shows as plain text, as before.

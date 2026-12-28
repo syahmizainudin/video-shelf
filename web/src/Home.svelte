@@ -1,20 +1,26 @@
 <script>
   // Continue watching, then every series as a grid of posters, with search and a Favourites filter.
   import { onMount } from "svelte";
-  import { video, epNumber } from "./api.js";
+  import { video, epNumber, posterUrl } from "./api.js";
+  import Credit from "./Credit.svelte";
 
-  let { manage = false, guest = false, onFolders } = $props();
+  let { manage = false, guest = false, lookup = null, onFolders } = $props();
   let series = $state([]);
   let cont = $state([]);
   let q = $state(localStorage.getItem("videoshelf.q") || "");
   let favOnly = $state(localStorage.getItem("videoshelf.fav") === "1");
   let sort = $state(localStorage.getItem("videoshelf.sort") || "title");
+  let needsOnly = $state(false);
   let loaded = $state(false);
   let error = $state("");
 
+  // Only managers get `lookup` with a series.
+  const unmatched = (s) => ["unsure", "none"].includes(s.lookup?.status);
+  const needs = $derived(lookup && lookup.on.length ? series.filter(unmatched).length : 0);
+  const credits = $derived([...new Set(series.map((s) => s.credit?.provider).filter(Boolean))].sort());
   const shown = $derived.by(() => {
     const needle = q.trim().toLowerCase();
-    let list = series.filter((s) => (guest || !favOnly || s.favourite) && (!needle || s.title.toLowerCase().includes(needle)));
+    let list = series.filter((s) => (guest || !favOnly || s.favourite) && (!needle || s.title.toLowerCase().includes(needle) || s.original.toLowerCase().includes(needle)) && (!needsOnly || unmatched(s)));
     if (sort === "added") list = [...list].sort((a, b) => (b.last_added || 0) - (a.last_added || 0));
     return list;
   });
@@ -61,6 +67,7 @@
     <option value="title">Title</option>
     <option value="added">Recently added</option>
   </select>
+  {#if needs}<label class="check"><input type="checkbox" bind:checked={needsOnly} /> Needs a match ({needs})</label>{/if}
 </div>
 
 {#if loaded && !series.length}
@@ -80,7 +87,7 @@
 <div class="grid">
   {#each shown as s (s.id)}
     <a class="card" href={`#/series/${s.id}`}>
-      <span class="poster"><img src={`api/video/poster?id=${s.id}`} alt="" loading="lazy" /></span>
+      <span class="poster"><img src={posterUrl(s)} alt="" loading="lazy" /></span>
       <span class="t">{s.favourite ? "★ " : ""}{s.title}</span>
       <span class="note">
         {s.episodes} episode{s.episodes === 1 ? "" : "s"}{s.watched ? ` · ${s.watched} watched` : ""}{s.year ? ` · ${s.year}` : ""}
@@ -88,6 +95,9 @@
     </a>
   {/each}
 </div>
+{#if lookup && lookup.problems.length}<p class="note">Online lookup: {lookup.problems.join("; ")}. It tries again later.</p>
+{:else if lookup && lookup.running}<p class="note">Looking series up online: {lookup.left} left.</p>{/if}
+<Credit providers={credits} />
 
 <style>
   .tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 18px 0 14px; }

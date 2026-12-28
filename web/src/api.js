@@ -32,6 +32,8 @@ export async function post(action, body = {}, opts = {}) {
 export const video = (action, q = {}) => get(`api/video/${action}?${new URLSearchParams(q)}`);
 // The whole address, for a worker: a relative one would be looked up from the worker's own.
 export const url = (action, q) => new URL(`api/video/${action}?${new URLSearchParams(q)}`, document.baseURI).href;
+// poster_v changes with the picture, so a new one isn't hidden by the browser's copy of the old.
+export const posterUrl = (s) => `api/video/poster?id=${s.id}${s.poster_v ? `&v=${encodeURIComponent(s.poster_v)}` : ""}`;
 export const state = () => get("api/state");
 
 export function epNumber(e) {

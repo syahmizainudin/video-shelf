@@ -35,6 +35,7 @@ from cbzwebp.core import natural_key, normalize_path
 
 from . import names, nfo
 from .convert import CACHE_BYTES, Converter
+from .lookup import Lookup
 from .probe import STYLED_SUBS, ProbeError, attachment_sizes, container_kind, run_ffprobe, summarize
 
 VIDEO_EXT = {".mp4", ".m4v", ".mkv", ".webm", ".mov", ".avi", ".ts", ".m2ts", ".wmv", ".ogv"}
@@ -54,6 +55,10 @@ FONT_MAGIC = (b"\x00\x01\x00\x00", b"OTTO", b"ttcf", b"true")  # TrueType, OpenT
 FFMPEG_TIMEOUT = 300  # seconds for one subtitle extraction or thumbnail (a big file on a slow disk)
 FFMPEG_AT_ONCE = 2  # thumbnails and subtitles made at the same time; a season page asks for many at once
 THUMB_WIDTH = 480
+
+LOOKED_UP = ", ".join(  # columns of lookups l, beside those of series s
+    f"l.{c} AS l_{c}" for c in ("status", "provider", "picked", "data", "picture", "note", "checked_at")
+)
 
 MIGRATIONS = [
     """CREATE TABLE roots (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, added_at REAL NOT NULL)""",
@@ -94,6 +99,20 @@ MIGRATIONS = [
            series_id INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE,
            favourite INTEGER NOT NULL DEFAULT 0,
            PRIMARY KEY (user_id, series_id))""",
+    """ALTER TABLE series ADD COLUMN ids TEXT NOT NULL DEFAULT '{}'""",  # from tvshow.nfo: {"tmdb": "123"}
+    # What was looked up online (lookup.py): a layer under the series and episodes tables, which every
+    # scan writes anew from the files.
+    """CREATE TABLE lookups (
+           series_id INTEGER PRIMARY KEY REFERENCES series(id) ON DELETE CASCADE,
+           status TEXT NOT NULL,             -- matched, unsure, none, error, off (a manager said so)
+           provider TEXT NOT NULL DEFAULT '', ref TEXT NOT NULL DEFAULT '',
+           picked INTEGER NOT NULL DEFAULT 0,  -- a manager chose it
+           data TEXT NOT NULL DEFAULT '{}',
+           episodes TEXT NOT NULL DEFAULT '{}',
+           seasons TEXT NOT NULL DEFAULT '[]',  -- the seasons there were files for
+           picture TEXT NOT NULL DEFAULT '',  -- in the data folder
+           note TEXT NOT NULL DEFAULT '',
+           checked_at REAL NOT NULL, fetched_at REAL NOT NULL DEFAULT 0)""",
 ]
 
 
@@ -137,7 +156,8 @@ def episode_sort_key(e: dict) -> tuple:
 
 class Library:
     """``probe(path) -> summary`` defaults to ffprobe; tests pass their own.
-    ``streams``, ``guest_streams`` and ``cache_bytes`` are the ``Converter``'s limits."""
+    ``streams``, ``guest_streams`` and ``cache_bytes`` are the ``Converter``'s limits. ``lookup`` (``off``,
+    ``anilist``, ``tmdb``, ``both``) and ``tmdb_key`` are ``Lookup``'s."""
 
     def __init__(
         self,
@@ -149,12 +169,15 @@ class Library:
         streams: int = 1,
         guest_streams: int = 1,
         cache_bytes: int = CACHE_BYTES,
+        lookup: str = "off",
+        tmdb_key: str = "",
     ):
         path = Path(db_path)
         path.parent.mkdir(parents=True, exist_ok=True)
         self.data_dir = Path(data_dir) if data_dir else path.parent / "video-shelf-data"
         self.ffmpeg, self.ffprobe = ffmpeg, ffprobe
         self.converter = Converter(self.data_dir / "converted", ffmpeg, streams, guest_streams, cache_bytes)
+        self.lookup = Lookup(self, lookup, tmdb_key)
         self._probe = probe or (lambda p: summarize(run_ffprobe(str(p), ffprobe)))
         self._lock = threading.RLock()
         self._scan_lock = threading.Lock()  # one scan at a time
@@ -168,6 +191,7 @@ class Library:
         self._db.execute("PRAGMA foreign_keys=ON")
         self._db.execute("PRAGMA journal_mode=WAL")
         self._migrate()
+        self.lookup.drop_old()
         try:
             path.chmod(0o600)
         except OSError:
@@ -187,6 +211,7 @@ class Library:
         running gets an error, never a half-written row."""
         self._closed = True
         self.converter.close()
+        self.lookup.close()
         with self._lock:
             self._db.close()
 
@@ -283,7 +308,8 @@ class Library:
         else:
             show = parsed["show"] or file.stem
             folder, key, title = root, f"{root}/#{show.lower()}", show
-        return {**parsed, "key": key, "folder": folder, "series_title": title}
+        year = names.year_of(rel.parts[0])
+        return {**parsed, "key": key, "folder": folder, "series_title": title, "series_year": year}
 
     def _sidecars(self, file: Path) -> tuple[list[dict], str]:
         """Subtitle files and a thumbnail next to a video, by file name."""
@@ -324,14 +350,17 @@ class Library:
         missing, unreadable. ``files`` adds or refreshes only those and marks nothing missing."""
         with self._scan_lock:
             if files is not None:  # one new file (a download): the last full scan's status stays
-                return self._scan(root_id, files, {"total": 0, "done": 0})
-            self.scan_status.update(running=True, done=0, total=0)
-            try:
-                counts = self._scan(root_id, files, self.scan_status)
-            finally:
-                self.scan_status["running"] = False
-            self.scan_status["last"] = counts
-            return counts
+                counts = self._scan(root_id, files, {"total": 0, "done": 0})
+            else:
+                self.scan_status.update(running=True, done=0, total=0)
+                try:
+                    counts = self._scan(root_id, files, self.scan_status)
+                finally:
+                    self.scan_status["running"] = False
+                self.scan_status["last"] = counts
+                self.lookup.drop_old()  # also with the lookup off, when no worker does it
+        self.lookup.kick()
+        return counts
 
     def _scan(self, root_id, files, status: dict) -> dict:
         counts = {"added": 0, "updated": 0, "missing": 0, "unreadable": 0}
@@ -396,7 +425,13 @@ class Library:
         series_info: dict[str, dict] = {}
         for place, *_ in rows:
             if place["key"] not in series_info:
-                info = {"title": place["series_title"], "year": None, "plot": "", "genres": []}
+                info = {
+                    "title": place["series_title"],
+                    "year": place["series_year"],
+                    "plot": "",
+                    "genres": [],
+                    "ids": {},
+                }
                 if not place["key"].split("/")[-1].startswith("#"):
                     info.update({k: v for k, v in nfo.read_show(place["folder"]).items() if v})
                 info["poster"] = self._poster(place["folder"]) if "/#" not in place["key"] else ""
@@ -413,19 +448,20 @@ class Library:
                         info["plot"],
                         json.dumps(info["genres"]),
                         info["poster"],
+                        json.dumps(info["ids"]),
                     )
                     cur = self._db.execute("SELECT id FROM series WHERE key = ?", (key,)).fetchone()
                     if cur:
                         self._db.execute(
                             """UPDATE series SET root_id = ?, folder = ?, title = ?, year = ?, plot = ?, genres = ?,
-                               poster = ?, missing = 0, updated_at = ? WHERE id = ?""",
+                               poster = ?, ids = ?, missing = 0, updated_at = ? WHERE id = ?""",
                             (root_id, str(folder), *vals, now, cur[0]),
                         )
                         ids[key] = cur[0]
                     else:
                         ids[key] = self._db.execute(
-                            """INSERT INTO series(root_id, key, folder, title, year, plot, genres, poster, added_at,
-                               updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                            """INSERT INTO series(root_id, key, folder, title, year, plot, genres, poster, ids,
+                               added_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
                             (root_id, key, str(folder), *vals, now, now),
                         ).lastrowid
                 for place, summary, st, subs, thumb in rows:
@@ -481,14 +517,27 @@ class Library:
     # ------------------------------------------------------------ reading
     @staticmethod
     def _series(row, user_row=None) -> dict:
+        """A row of ``series`` joined with ``lookups``: what the files say, and below it what was looked
+        up. The title is always the files'."""
+        found = json.loads(row["l_data"] or "{}")
         return {
             "id": row["id"],
             "root_id": row["root_id"],
             "title": row["title"],
-            "year": row["year"],
-            "plot": row["plot"],
-            "genres": json.loads(row["genres"]),
+            "original": found.get("original", ""),
+            "year": row["year"] or found.get("year"),
+            "plot": row["plot"] or found.get("plot", ""),
+            "genres": json.loads(row["genres"]) or found.get("genres", []),
             "has_poster": True,  # the poster falls back to an episode's thumbnail
+            "poster_v": row["l_picture"] or "",  # part of its address, so a new one shows at once
+            "credit": {"provider": row["l_provider"], "url": found["url"]} if found else None,
+            "lookup": {  # for managers (VideoAPI._strip)
+                "status": row["l_status"] or "",
+                "title": found.get("title", ""),
+                "picked": bool(row["l_picked"]),
+                "note": row["l_note"] or "",
+                "checked_at": row["l_checked_at"],
+            },
             "folder": row["folder"],
             "favourite": bool(user_row["favourite"]) if user_row else False,
         }
@@ -563,30 +612,35 @@ class Library:
         ``visible``: the library folder ids the user may see, or None for all."""
         where, args = self._in("s.root_id", visible)
         rows = self._q(
-            f"""SELECT s.*, count(e.id) AS episodes,
+            f"""SELECT s.*, {LOOKED_UP}, count(e.id) AS episodes,
                        sum(CASE WHEN p.watched = 1 THEN 1 ELSE 0 END) AS watched,
                        max(e.added_at) AS last_added,
                        coalesce(u.favourite, 0) AS favourite
                 FROM series s JOIN episodes e ON e.series_id = s.id AND e.missing = 0
                 LEFT JOIN progress p ON p.episode_id = e.id AND p.user_id = ?
                 LEFT JOIN series_users u ON u.series_id = s.id AND u.user_id = ?
+                LEFT JOIN lookups l ON l.series_id = s.id
                 WHERE s.missing = 0{where} GROUP BY s.id""",
             (user_id, user_id, *args),
         )
         out = []
         needle = q.strip().lower()
         for r in rows:
-            if needle and needle not in r["title"].lower():
-                continue
             d = self._series(r, r)
+            if needle and needle not in d["title"].lower() and needle not in d["original"].lower():
+                continue
             d.update(episodes=r["episodes"], watched=r["watched"] or 0, last_added=r["last_added"])
             out.append(d)
         out.sort(key=lambda d: natural_key(d["title"].lower()))
         return out
 
     def _series_row(self, series_id: int, visible) -> sqlite3.Row:
-        where, args = self._in("root_id", visible)
-        rows = self._q(f"SELECT * FROM series WHERE id = ? AND missing = 0{where}", (int(series_id), *args))
+        where, args = self._in("s.root_id", visible)
+        rows = self._q(
+            f"""SELECT s.*, {LOOKED_UP} FROM series s LEFT JOIN lookups l ON l.series_id = s.id
+                WHERE s.id = ? AND s.missing = 0{where}""",
+            (int(series_id), *args),
+        )
         if not rows:
             raise KeyError(series_id)
         return rows[0]
@@ -615,6 +669,7 @@ class Library:
         )
         eps = [self._episode(r, r if r["position"] is not None else None) for r in rows]
         eps.sort(key=episode_sort_key)
+        self.lookup.fill_episodes(int(series_id), eps)
         return eps
 
     def episode(self, episode_id: int, user_id: int | None = None, visible=None) -> dict:
@@ -634,6 +689,7 @@ class Library:
         eps = self.episodes_of(r["series_id"], user_id)
         ids = [e["id"] for e in eps]
         i = ids.index(r["id"])
+        d["title"], d["plot"] = eps[i]["title"], eps[i]["plot"]  # with what was looked up
         d["prev_id"] = ids[i - 1] if i > 0 else None
         d["next_id"] = ids[i + 1] if i + 1 < len(ids) else None
         return d
@@ -814,12 +870,16 @@ class Library:
         return True
 
     def poster(self, series_id: int, visible=None) -> tuple[bytes, str] | None:
-        """The series' poster from its folder, else its first episode's thumbnail."""
+        """The series' poster from its folder, else the one looked up, else its first episode's thumbnail."""
         row = self._series_row(series_id, visible)
         if row["poster"]:
             got = self._read_image(Path(row["folder"]) / row["poster"])
             if got:
                 return got
+        found = self.lookup.picture_of(row["id"])
+        got = self._read_image(found) if found else None
+        if got:
+            return got
         eps = self.episodes_of(row["id"])
         return self.thumb(eps[0]["id"], visible) if eps else None
 
@@ -945,7 +1005,7 @@ class Library:
         return self.data_dir / "fonts" / f"{name}.font"
 
     def clear_cache(self) -> None:
-        """Remove what the library made (thumbnails, subtitles, fonts, converted copies). Never touches a
-        library folder."""
-        for sub in ("thumbs", "subs", "fonts", "converted"):
+        """Remove what the library made or fetched (thumbnails, subtitles, fonts, converted copies, posters
+        looked up). Never touches a library folder."""
+        for sub in ("thumbs", "subs", "fonts", "converted", "lookup"):
             shutil.rmtree(self.data_dir / sub, ignore_errors=True)

@@ -7,6 +7,7 @@ A library and browser player for your own video series. Point it at a folder of 
 - **Converts what's cheap to convert.** Sound the browser can't play (AC3, E-AC3, DTS, TrueHD) becomes AAC stereo, and a file it can't open (`.ts`, `.avi`) is repackaged. ffmpeg makes an MP4 copy with the picture untouched, and it plays when it's finished: a 24-minute 1080p episode takes a minute or two. The next episode is converted while you watch, and **Play without sound now** skips the wait.
 - **Series, seasons and episodes from names.** `Season 1` / `Specials` folders, `S01E02`, `1x02`, dates, and anime numbering (`[Group] Show - 02 [1080p]`). Kodi `.nfo` files win over names.
 - **Subtitles** next to a file (`.srt`, `.vtt`, `.ass`, `Show.S01E02.en.srt`) and inside it (SRT, ASS). **ASS subtitles keep their styles**: fonts attached to the video, colours, positions and effects, drawn by [JASSUB](https://github.com/ThaUnknown/jassub) in the page, offline. Where a browser can't do that, they show as plain text. Picture subtitles (PGS) can't be shown.
+- **Looks series up online if you want it to** (off by default): plots, genres and posters from AniList and TMDB, below what your own files say.
 - **Video folders are only read.** Thumbnails, subtitles, their fonts and converted copies go in video-shelf's own data folder.
 
 It runs on its own; harbor (a private project) will mount it as a Video tab.
@@ -31,7 +32,7 @@ video-shelf ui --open            # the library on http://127.0.0.1:8772/
 
 | Command | What it does |
 |---|---|
-| `ui [-p 8772] [--open] [--no-scan] [--streams 1] [--cache-gb 20]` | The library page. Rescans the folders at start-up (in the background) unless `--no-scan`. `--streams`: files converted at once (0: never). `--cache-gb`: space for converted copies; the longest unused go first. |
+| `ui [-p 8772] [--open] [--no-scan] [--streams 1] [--cache-gb 20] [--lookup off]` | The library page. Rescans the folders at start-up (in the background) unless `--no-scan`. `--streams`: files converted at once (0: never). `--cache-gb`: space for converted copies; the longest unused go first. `--lookup`: see below. |
 | `add FOLDER` | Add a folder of series and scan it. |
 | `scan` | Rescan every folder: new, changed and missing files. |
 | `roots` | List the folders. |
@@ -57,6 +58,18 @@ Series/                              ← a library folder (add this one)
 - **Pictures:** `poster`, `folder`, `cover` or `show` (`.jpg`, `.png`, `.webp`) in the series folder, else the first episode's thumbnail. An episode's thumbnail is `<name>-thumb.jpg` or `<name>.jpg` next to it, else a frame ffmpeg takes 10% in.
 - **ffprobe** reads each new or changed file once (a file is known by its path, size and date). A file it can't read is skipped and counted.
 - **Watched** means past 90%. Missing files keep their progress: when they come back, so does it.
+
+### Looking series up online
+
+Off by default. `video-shelf ui --lookup anilist` (anime; no key), `tmdb` (everything else) or `both`. TMDB needs your own **API Read Access Token** (themoviedb.org, Settings, API; not the shorter API key) in the environment variable `VIDEO_SHELF_TMDB_KEY`.
+
+- **What is sent:** a series' title, or an id from its `tvshow.nfo`. Never a path, a user or an address. The page itself asks nobody: the server downloads the posters.
+- **What you get:** original title, year, plot, genres and a poster, and from TMDB (in English) episode titles and plots. AniList has no episode plots. It only fills gaps: `.nfo` details and pictures in the folder win, and a series is never renamed.
+- **Matching:** a match is taken only when it is clearly the best; a different year or season number rules it out. Otherwise the series is marked **Needs a match** and you pick from a list on its page. With `both`, files that look like anime (`[Group]` names, Japanese sound) are searched for on AniList first and the rest on TMDB first; if the first has nothing like it, the other one is asked too.
+- **Limits:** requests are spaced (AniList allows 30 a minute at the moment, so a big library takes a while), and a service that says wait is left alone for that long. A series is asked about again after 30 days. Details not refreshed for 180 days are dropped, as TMDB's terms want.
+- Both services are for non-commercial use; read [AniList's](https://docs.anilist.co/guide/terms-of-use) and [TMDB's](https://www.themoviedb.org/api-terms-of-use) terms.
+
+This product uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.
 
 ## Security
 

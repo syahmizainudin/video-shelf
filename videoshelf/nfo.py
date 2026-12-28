@@ -46,7 +46,7 @@ def _int(text: str) -> int | None:
 
 
 def read_show(folder: Path) -> dict:
-    """``title``, ``year``, ``plot``, ``genres`` from ``tvshow.nfo`` ({} when there is none)."""
+    """``title``, ``year``, ``plot``, ``genres`` and ``ids`` from ``tvshow.nfo`` ({} when there is none)."""
     root = _root(Path(folder) / "tvshow.nfo", "tvshow")
     if root is None:
         return {}
@@ -60,7 +60,23 @@ def read_show(folder: Path) -> dict:
         "year": year,
         "plot": _text(root, "plot", TEXT_MAX),
         "genres": genres,
+        "ids": _ids(root),
     }
+
+
+def _ids(root: ET.Element) -> dict:
+    """The series' numbers at TMDB, AniList, TVDB and IMDb: ``<uniqueid type="tmdb">`` (Kodi 17 and later)
+    or ``<tmdbid>`` and the like."""
+    out = {}
+    given = [((u.get("type") or "").lower(), u.text or "") for u in root.findall("uniqueid")]
+    given += [(k, _text(root, f"{k}id", 20)) for k in ("tmdb", "anilist", "tvdb", "imdb")]
+    given.append(("imdb", _text(root, "imdb_id", 20)))
+    for kind, value in given:
+        value = value.strip()
+        form = r"tt\d{5,10}" if kind == "imdb" else r"\d{1,9}"
+        if kind in ("tmdb", "anilist", "tvdb", "imdb") and re.fullmatch(form, value, re.ASCII):
+            out.setdefault(kind, value)
+    return out
 
 
 def read_episode(path: Path) -> dict:

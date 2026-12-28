@@ -22,6 +22,15 @@ PYTHONPATH=.deps python3 -m videoshelf add /tmp/vs/styled && PYTHONPATH=.deps py
 node tests/e2e/styled.cjs 18922 /tmp/vs
 ```
 
+The online lookup's page runs against a stand-in for AniList and TMDB, never the real ones:
+
+```bash
+mkdir -p "/tmp/vs/lk/lib/Harbour Lights" && printf video > "/tmp/vs/lk/lib/Harbour Lights/S01E01.mkv" && printf video > "/tmp/vs/lk/lib/[Grp] Fruits Basket - 01.mkv"
+ffmpeg -f lavfi -i color=c=teal:s=400x600 -frames:v 1 /tmp/vs/lk/poster.jpg
+PYTHONPATH=.:.deps python3 tests/standin.py /tmp/vs/lk/lib 18923 &
+node tests/e2e/lookup.cjs 18923 /tmp/vs
+```
+
 Expected on Linux Chrome: every check passes. `check.cjs` expects HEVC to be refused; on a computer that decodes HEVC, run it with `HEVC=1`. Start each `ui.cjs` and `convert.cjs` run from a fresh database: progress from an earlier run changes what Continue watching shows.
 
 `prototype_server.py` and `prototype_checks.cjs` are phase 0's prototype (harbor's `docs/plan-video.md`), kept as they ran: HLS through hls.js and the measurements behind the plan.

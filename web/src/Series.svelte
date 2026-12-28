@@ -1,10 +1,12 @@
 <script>
   // One series: its details, a Play/Continue button, and its episodes by season with progress.
   import { onMount } from "svelte";
-  import { video, post, epNumber, seasonName, clock } from "./api.js";
+  import { video, post, epNumber, seasonName, clock, posterUrl } from "./api.js";
   import { playable } from "./playable.js";
+  import Credit from "./Credit.svelte";
+  import Match from "./Match.svelte";
 
-  let { id, guest = false } = $props(); // a guest's favourites and watched marks aren't kept
+  let { id, guest = false, lookup = null } = $props(); // lookup: managers, with the online lookup on; a guest's favourites and watched marks aren't kept
   let s = $state(null);
   let error = $state("");
   let open = $state(null); // the season shown
@@ -46,9 +48,10 @@
 {#if error}<p class="msg err">{error}</p>{/if}
 {#if s}
   <section class="head">
-    <img class="poster" src={`api/video/poster?id=${s.id}`} alt="" />
+    <img class="poster" src={posterUrl(s)} alt="" />
     <div>
       <h2>{s.title}{s.year ? ` (${s.year})` : ""}</h2>
+      {#if s.original && s.original !== s.title}<p class="note original">{s.original}</p>{/if}
       {#if s.genres.length}<p>{#each s.genres as g}<span class="chip">{g}</span>{" "}{/each}</p>{/if}
       {#if s.plot}<p class="plot">{s.plot}</p>{/if}
       <div class="actions">
@@ -60,6 +63,7 @@
           <span class="note">All watched.</span>
         {/if}
         {#if !guest}<button onclick={toggleFav}>{s.favourite ? "★ Favourite" : "☆ Add to favourites"}</button>{/if}
+        {#if lookup && lookup.on.length && s.lookup}<Match series={s} on={lookup.on} onchange={load} />{/if}
       </div>
     </div>
   </section>
@@ -101,6 +105,7 @@
       {/each}
     </ul>
   {/if}
+  {#if s.credit}<Credit providers={[s.credit.provider]} url={s.credit.url} />{/if}
 {/if}
 
 <style>
@@ -108,6 +113,7 @@
   .head h2 { margin-top: 0; font-size: 20px; }
   .poster { width: 160px; aspect-ratio: 2 / 3; object-fit: cover; border-radius: 10px; background: var(--chip); }
   .head > div { flex: 1 1 280px; }
+  .original { margin: 0; }
   .plot { white-space: pre-line; }
   .actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
   .btn { display: inline-block; text-decoration: none; border-radius: 8px; padding: 7px 14px; }

@@ -13,6 +13,7 @@ A library and browser player for your own video series, with progress per user. 
 | `videoshelf/names.py` | Season and episode numbers, show names and titles from file and folder names |
 | `videoshelf/probe.py` | ffprobe: `run_ffprobe`, `summarize` (what is stored), and the RFC 6381 codec strings the page asks the browser about |
 | `videoshelf/nfo.py` | Kodi `tvshow.nfo` and episode `.nfo`, read carefully |
+| `videoshelf/lookup.py` | The online lookup: `choose` (matching), `Services` (AniList and TMDB, spaced), `Lookup` (`Library.lookup`: the worker, the `lookups` table, what a manager does) |
 | `videoshelf/web.py` | `VideoAPI` at `/api/video/` on cbz-webp's console server, `page()` (ui.html with app.js inlined), `serve_video` |
 | `videoshelf/ui.html` | The page's static part: styles (harbor's colour tokens) and `#app` |
 | `videoshelf/app.js` | The page's code, **built** from `web/` and committed. Never edit by hand |
@@ -65,6 +66,18 @@ Removing a folder, or a file going missing, marks it `missing` and keeps its pro
 - The browser's own full screen shows the video without the canvas, so while a track is drawn the player has its own **Full screen** button (`controlslist="nofullscreen"`). With only the video full screen (iPhone, Firefox's button) the plain track shows.
 - JASSUB draws on new video frames; a paused video has none, so `drawStyled` asks for the first drawing itself.
 
+## The online lookup (`lookup.py`)
+
+- **Off by default, and only the server asks.** It sends a series' title or an `.nfo` id and nothing else: `test_what_is_sent` checks every request. Never send a path, a user or a host, and never let the page fetch from elsewhere (candidates have no pictures for that reason).
+- **A layer, not an edit.** `_store` rewrites `series` and `episodes` from the files on every scan, so what was looked up lives in `lookups` and is merged when read (`Library._series`, `Lookup.fill_episodes`). The files win, and a match never renames a series.
+- **Order:** a manager's pick, then an id from the `.nfo`, then the match there was, then a search. `off` (a manager's "Don't look this up") is never asked again by itself. `_keep` and `_mark` check the row again when they write, because a manager may have decided while the worker was asking.
+- **Only a clear match is taken** (`CLEAR`, `AHEAD`; `DIFFERENT` caps another year or sequel number). A near miss waits for a manager and isn't sent on to the other service. Adult entries are left out.
+- **The TMDB token** is the API Read Access Token, sent as a bearer header to `TMDB` only: never in an address, a message, the state or the database. Redirects are errors.
+- **Their answers are somebody else's data:** size-capped, every field type-checked, descriptions reduced to text. Pictures only from `own_picture` hosts and only when `image_type` knows them. Links are built from the id, never taken from the answer.
+- **Their terms:** AniList: 30 requests a minute at the moment, obey `Retry-After`, no mass collection, not for a competing list or tracker service. TMDB: its logo (unmodified) and notice wherever its details show (`Credit.svelte`), nothing kept longer than six months (`KEEP`, `drop_old`).
+- **Pauses** (`Paused`) are for the service as a whole: told to wait, refused, unreachable. `LookupFailed` is about one series, which keeps what it had.
+- Tests use `tests/standin.py`, written from the services' documentation. Never ask the real ones from a test.
+
 ## What the browser can play
 
 Phase 0 found HEVC (no picture) and AC3 (no sound) fail **silently** in browsers that can't decode them. So the page always asks before playing (`web/src/playable.js`): the container with `canPlayType` (Matroska answers "maybe" and plays, while MediaSource says no), the video and the first audio track with `MediaSource.isTypeSupported` and the codec strings from `probe.py`. Never decide by trying to play, and never by a fixed list of codecs: the same HEVC file plays on a Windows computer with HEVC decoding and not on Linux Chrome. MKV is served as `video/x-matroska`, which is what was tested. Keep `tests/e2e/check.cjs`'s verdict table passing.
@@ -79,7 +92,7 @@ Phase 0 found HEVC (no picture) and AC3 (no sound) fail **silently** in browsers
 - `can("video.watch")` gates every GET and the per-user POSTs; `can("video.manage")` gates folders and scans.
 - `visible()` gives the library folder ids the user may see, or None for all. Everything outside answers 404, as if it didn't exist.
 
-`/api/state` keys: `video_can` (`watch`, `manage`, and `guest` for a signed-out visitor, whose page hides favourites and watched marks) and `video_scan` (managers only, else null). The state runs no queries, because harbor polls it every second: folders come from `GET roots` (managers only).
+`/api/state` keys: `video_can` (`watch`, `manage`, and `guest` for a signed-out visitor, whose page hides favourites and watched marks) `video_scan` and `video_lookup` (managers only, else null). The state runs no queries, because harbor polls it every second: folders come from `GET roots` (managers only).
 
 ## Database and threads
 
