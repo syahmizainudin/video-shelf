@@ -17,7 +17,7 @@ Python 3.10 or newer, and **ffmpeg** (it brings ffprobe):
 
 ```bash
 sudo apt install ffmpeg
-pip install git+https://github.com/syahmizainudin/video-shelf@v0.2.0
+pip install git+https://github.com/syahmizainudin/video-shelf@v0.3.0
 ```
 
 From a checkout: `pip install --target .deps .`, then run `bin/video-shelf` with `PYTHONPATH=.deps`.

@@ -2,7 +2,7 @@
 
 Each release has a `## <version>` section. The release pipeline publishes that section as the GitHub release notes, and refuses to release a version without one.
 
-## Unreleased
+## 0.3.0
 
 - **ASS subtitles keep their styles:** fonts attached to the video, colours, positions and effects, drawn over the picture by [JASSUB](https://github.com/ThaUnknown/jassub) 2.5.38. It works offline and looks up no fonts online. Where it can't start, the track shows as plain text, as before.
 - While a styled track is on, the player has its own **Full screen** button, because the browser's would leave the subtitles behind.
