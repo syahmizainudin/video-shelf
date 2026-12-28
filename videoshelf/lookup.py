@@ -48,6 +48,7 @@ SEASONS_MAX = 30  # seasons asked for in one series
 # AniList allows 30 requests a minute at the moment (90 normally), TMDB about 40 a second.
 GAP = {"anilist": 2.5, "tmdb": 0.25}
 CLEAR, AHEAD, NEAR = 0.9, 0.05, 0.75  # a match: this good, and this far ahead; NEAR: worth asking about
+SYNONYM = 0.88  # an alternative name alone is never taken: they can belong to another series
 DIFFERENT = 0.78  # the most for another season or another year: never taken by itself
 
 ANILIST = "https://graphql.anilist.co"
@@ -63,6 +64,7 @@ ANILIST_SEARCH = (
 ANILIST_ID = f"query ($id: Int) {{ Media(id: $id, type: ANIME) {{ {_FIELDS} }} }}"
 
 _ROMAN = {"ii": 2, "iii": 3, "iv": 4, "vi": 6, "vii": 7, "viii": 8, "ix": 9}
+_YEAR_NOTE = re.compile(r"(?<=\S)\s*[(\[](?:19|20)\d\d[)\]]\s*$")
 _YEAR_END = re.compile(r"^(.*\S)\s+((?:19|20)\d\d)$")
 
 
@@ -110,7 +112,8 @@ def _numbers(normalised: str) -> set[int]:
 
 
 def _alike(a: str, b: str) -> float:
-    a, b = normal(a), normal(b)
+    # A remake's own name has its year ("Fruits Basket (2019)"): left out here, compared in score().
+    a, b = normal(_YEAR_NOTE.sub("", a)), normal(_YEAR_NOTE.sub("", b))
     if not a or not b:
         return 0.0
     r = 1.0 if a == b else difflib.SequenceMatcher(None, a, b, autojunk=False).ratio()
@@ -120,7 +123,7 @@ def _alike(a: str, b: str) -> float:
 def score(title: str, year: int | None, cand: dict) -> float:
     """How well a candidate fits, 0 to 1."""
     best = max((_alike(title, n) for n in cand["names"]), default=0.0)
-    best = max([best, *(0.92 * _alike(title, n) for n in cand.get("synonyms", ()))])
+    best = max([best, *(SYNONYM * _alike(title, n) for n in cand.get("synonyms", ()))])
     if year and cand["year"]:
         away = abs(year - cand["year"])
         if away > 1:

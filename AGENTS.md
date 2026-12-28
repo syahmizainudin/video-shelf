@@ -71,12 +71,12 @@ Removing a folder, or a file going missing, marks it `missing` and keeps its pro
 - **Off by default, and only the server asks.** It sends a series' title or an `.nfo` id and nothing else: `test_what_is_sent` checks every request. Never send a path, a user or a host, and never let the page fetch from elsewhere (candidates have no pictures for that reason).
 - **A layer, not an edit.** `_store` rewrites `series` and `episodes` from the files on every scan, so what was looked up lives in `lookups` and is merged when read (`Library._series`, `Lookup.fill_episodes`). The files win, and a match never renames a series.
 - **Order:** a manager's pick, then an id from the `.nfo`, then the match there was, then a search. `off` (a manager's "Don't look this up") is never asked again by itself. `_keep` and `_mark` check the row again when they write, because a manager may have decided while the worker was asking.
-- **Only a clear match is taken** (`CLEAR`, `AHEAD`; `DIFFERENT` caps another year or sequel number). A near miss waits for a manager and isn't sent on to the other service. Adult entries are left out.
+- **Only a clear match is taken** (`CLEAR`, `AHEAD`; `DIFFERENT` caps another year or sequel number). A near miss waits for a manager and isn't sent on to the other service. Adult entries are left out. Two things real answers taught (2026-12-28): a remake's own name has its year in it (`Fruits Basket (2019)`), so a year in brackets is left out of the comparison; and an alternative name can belong to another series (`Demon Slayer` on Onigiri), so `SYNONYM` keeps it below `CLEAR`.
 - **The TMDB token** is the API Read Access Token, sent as a bearer header to `TMDB` only: never in an address, a message, the state or the database. Redirects are errors.
 - **Their answers are somebody else's data:** size-capped, every field type-checked, descriptions reduced to text. Pictures only from `own_picture` hosts and only when `image_type` knows them. Links are built from the id, never taken from the answer.
 - **Their terms:** AniList: 30 requests a minute at the moment, obey `Retry-After`, no mass collection, not for a competing list or tracker service. TMDB: its logo (unmodified) and notice wherever its details show (`Credit.svelte`), nothing kept longer than six months (`KEEP`, `drop_old`).
 - **Pauses** (`Paused`) are for the service as a whole: told to wait, refused, unreachable. `LookupFailed` is about one series, which keeps what it had.
-- Tests use `tests/standin.py`, written from the services' documentation. Never ask the real ones from a test.
+- Tests use `tests/standin.py`, written from the services' documentation. Never ask the real ones from a test. AniList was tried by hand; TMDB hasn't been.
 
 ## What the browser can play
 

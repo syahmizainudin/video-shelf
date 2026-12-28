@@ -31,7 +31,6 @@ class MatchTests(unittest.TestCase):
         )
         self.assertLess(score("Show", 2019, cand("Show", year=2001)), lookup.CLEAR)
         self.assertGreater(score("Show", 2019, cand("Show", year=2020)), lookup.CLEAR)
-        self.assertGreater(score("AoT", None, cand("Attack on Titan", synonyms=["AoT"])), lookup.CLEAR)
 
     def test_only_a_clear_match_is_taken(self):
         old, new = cand("Fruits Basket", year=2001), cand("Fruits Basket", year=2019)
@@ -41,6 +40,21 @@ class MatchTests(unittest.TestCase):
         self.assertEqual(choose("Fruits Basket", None, [film, new]), ("clear", new))
         self.assertEqual(choose("Fruits Basket", None, [cand("Something Else")]), ("none", None))
         self.assertEqual(choose("x", None, []), ("none", None))
+
+    def test_an_alternative_name_is_only_a_hint(self):
+        """As AniList answers "Demon Slayer": another series lists it as a synonym."""
+        wrong = cand("Onigiri", synonyms=["Demon Slayer"], year=2016)
+        right = cand("Demon Slayer: Kimetsu no Yaiba", "Kimetsu no Yaiba", year=2019)
+        self.assertEqual(choose("Demon Slayer", None, [wrong, right]), ("unsure", None))
+        self.assertEqual(choose("Kimetsu no Yaiba", None, [wrong, right]), ("clear", right))
+
+    def test_a_year_in_their_name_is_not_part_of_it(self):
+        """As AniList answers: the 2001 series has the bare name, the remake has its year in it."""
+        old, new = cand("Fruits Basket", year=2001), cand("Fruits Basket (2019)", year=2019)
+        self.assertEqual(choose("Fruits Basket", None, [old, new]), ("unsure", None))
+        self.assertEqual(choose("Fruits Basket", 2019, [old, new]), ("clear", new))
+        self.assertEqual(choose("Fruits Basket", 2001, [old, new]), ("clear", old))
+        self.assertEqual(score("(2019)", None, cand("(2019)")), 1.0)
 
     def test_a_year_at_the_end_may_be_the_title(self):
         self.assertEqual(queries("Space 1999", None), [("Space 1999", None), ("Space", 1999)])
