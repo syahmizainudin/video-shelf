@@ -7,7 +7,7 @@ in their file names. Numbers come from ``names.parse``; a Kodi ``.nfo`` next to 
 ``tvshow.nfo`` in the series folder, wins over the name.
 
 **Never changes the user's video files.** Library folders are only read. What the library makes
-(thumbnails, WebVTT subtitles) goes in its own data folder, never next to a video.
+(thumbnails, WebVTT subtitles, converted copies) goes in its own data folder, never next to a video.
 
 **ffprobe** runs during a scan, for new and changed files only (a file is known by its path, size and
 modification time), outside the database lock, with a timeout. A file ffprobe can't read is skipped
@@ -32,6 +32,7 @@ from pathlib import Path
 from cbzwebp.core import natural_key, normalize_path
 
 from . import names, nfo
+from .convert import CACHE_BYTES, Converter
 from .probe import ProbeError, container_kind, run_ffprobe, summarize
 
 VIDEO_EXT = {".mp4", ".m4v", ".mkv", ".webm", ".mov", ".avi", ".ts", ".m2ts", ".wmv", ".ogv"}
@@ -129,7 +130,8 @@ def episode_sort_key(e: dict) -> tuple:
 
 
 class Library:
-    """``probe(path) -> summary`` defaults to ffprobe; tests pass their own."""
+    """``probe(path) -> summary`` defaults to ffprobe; tests pass their own.
+    ``streams``, ``guest_streams`` and ``cache_bytes`` are the ``Converter``'s limits."""
 
     def __init__(
         self,
@@ -138,11 +140,15 @@ class Library:
         ffmpeg: str = "ffmpeg",
         ffprobe: str = "ffprobe",
         probe=None,
+        streams: int = 1,
+        guest_streams: int = 1,
+        cache_bytes: int = CACHE_BYTES,
     ):
         path = Path(db_path)
         path.parent.mkdir(parents=True, exist_ok=True)
         self.data_dir = Path(data_dir) if data_dir else path.parent / "video-shelf-data"
         self.ffmpeg, self.ffprobe = ffmpeg, ffprobe
+        self.converter = Converter(self.data_dir / "converted", ffmpeg, streams, guest_streams, cache_bytes)
         self._probe = probe or (lambda p: summarize(run_ffprobe(str(p), ffprobe)))
         self._lock = threading.RLock()
         self._scan_lock = threading.Lock()  # one scan at a time
@@ -171,9 +177,10 @@ class Library:
                 self._db.execute("COMMIT")
 
     def close(self) -> None:
-        """Closes the database. A scan still running stops at its next file, and a request still
+        """Stops conversions and closes the database. A scan still running stops at its next file, and a request still
         running gets an error, never a half-written row."""
         self._closed = True
+        self.converter.close()
         with self._lock:
             self._db.close()
 
@@ -855,6 +862,7 @@ class Library:
         return done.stdout
 
     def clear_cache(self) -> None:
-        """Remove what the library made (thumbnails, subtitles). Never touches a library folder."""
-        for sub in ("thumbs", "subs"):
+        """Remove what the library made (thumbnails, subtitles, converted copies). Never touches a
+        library folder."""
+        for sub in ("thumbs", "subs", "converted"):
             shutil.rmtree(self.data_dir / sub, ignore_errors=True)

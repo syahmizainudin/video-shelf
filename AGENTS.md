@@ -9,6 +9,7 @@ A library and browser player for your own video series, with progress per user. 
 | Path | What it is |
 |---|---|
 | `videoshelf/library.py` | `Library`: folders (`roots`), series, episodes, progress per `(user, episode)`, favourites per `(user, series)`. Scanning (ffprobe outside the lock), pictures, subtitles as WebVTT. SQLite, migrations in `MIGRATIONS` |
+| `videoshelf/convert.py` | `Converter` (`Library.converter`): MP4 copies for files a browser can't play as they are, their jobs and their cache |
 | `videoshelf/names.py` | Season and episode numbers, show names and titles from file and folder names |
 | `videoshelf/probe.py` | ffprobe: `run_ffprobe`, `summarize` (what is stored), and the RFC 6381 codec strings the page asks the browser about |
 | `videoshelf/nfo.py` | Kodi `tvshow.nfo` and episode `.nfo`, read carefully |
@@ -24,7 +25,7 @@ The only Python dependency is cbz-webp (pinned by tag): the guarded server (`ser
 
 ## Never change the user's videos
 
-Library folders are only read: no writes, renames or deletes, and nothing made next to a video. Thumbnails and WebVTT subtitles go in `Library.data_dir` (`video-shelf-data/` next to the database), through a temp file and `os.replace`. `clear_cache` only touches that folder.
+Library folders are only read: no writes, renames or deletes, and nothing made next to a video. Thumbnails, WebVTT subtitles and converted copies go in `Library.data_dir` (`video-shelf-data/` next to the database), through a temp file and `os.replace`. `clear_cache` only touches that folder.
 
 Removing a folder, or a file going missing, marks it `missing` and keeps its progress and favourites. Never delete user data because a file is gone.
 
@@ -43,11 +44,21 @@ Removing a folder, or a file going missing, marks it `missing` and keeps its pro
 - A file ffprobe can't read is counted as `unreadable` and not stored.
 - Thumbnails and subtitles are made on request, at most `FFMPEG_AT_ONCE` ffmpeg runs at a time, and each file once (`_making_one`): a season page asks for a dozen thumbnails at once.
 
+## Converted copies (`convert.py`)
+
+- **One finished MP4, not HLS** (decided 2026-12-28): the picture copied, the first sound track copied or made AAC. It is played with Range like any file, so no hls.js, playlist or segments. It is served only when finished (`.part.mp4`, then `os.replace`). Re-encoding a picture is out of scope here.
+- **The page asks with `POST convert` and keeps asking**: that starts the job, reports it, keeps it alive (`IDLE`) and marks a finished copy as in use (`IN_USE`). It is a POST so the server's Origin check covers it. Only `audio` (`copy` or `aac`) comes from the request; everything else in ffmpeg's command comes from the library.
+- **Limits:** `streams`, and `guest_streams` for jobs only guests asked for; both and `cache_bytes` may change while running. A job wanted only ahead of time gives way to one somebody waits for.
+- **The cache** is kept across restarts and trimmed by last use (the file's mtime). `_make_room` removes nothing unless the new copy will then fit, and never a copy used in the last ten minutes.
+- HEVC is tagged `hvc1`: Safari doesn't play `hev1`.
+- An error shown to the page must not hold a server path.
+- Tests use a stand-in ffmpeg that waits to be told (`ConvertBase`).
+
 ## What the browser can play
 
 Phase 0 found HEVC (no picture) and AC3 (no sound) fail **silently** in browsers that can't decode them. So the page always asks before playing (`web/src/playable.js`): the container with `canPlayType` (Matroska answers "maybe" and plays, while MediaSource says no), the video and the first audio track with `MediaSource.isTypeSupported` and the codec strings from `probe.py`. Never decide by trying to play, and never by a fixed list of codecs: the same HEVC file plays on a Windows computer with HEVC decoding and not on Linux Chrome. MKV is served as `video/x-matroska`, which is what was tested. Keep `tests/e2e/check.cjs`'s verdict table passing.
 
-Phase 1 decision: a file whose sound the browser can't play offers **Play without sound** (with the reason); one whose picture it can't play says why and doesn't play. Converting (HLS through ffmpeg) is phase 3 and later.
+`playable()` answers `direct`, `convert` (with `audio: copy | aac`, and `silent` when the file itself plays without its sound, which the player offers) or `no` (the picture would need converting; it says why and doesn't play). `MP4_VIDEO` and `MP4_AUDIO` there match `convert.py`'s.
 
 ## Users and permissions (for a host)
 

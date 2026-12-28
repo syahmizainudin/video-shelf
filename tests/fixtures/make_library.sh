@@ -15,6 +15,7 @@ cp "$C/h264_flac.mkv"    "$S/Season 02/Test.Show.S02E02.mkv"
 cp "$C/h264_opus.mkv"    "$S/Season 02/Test.Show.S02E03.mkv"
 cp "$C/h264_eac3.mkv"    "$S/Season 02/Test.Show.S02E04.mkv"
 cp "$C/h264_dts.mkv"     "$S/Season 02/Test.Show.S02E05.mkv"
+ffmpeg -v error -y -i "$C/h264_aac.mp4" -c copy "$S/Season 02/Test.Show.S02E06.ts"  # a container Chrome can't open
 cp "$C/h264_aac.mp4"     "$S/Specials/Test.Show.S00E01.Behind.mp4"
 cat > "$S/tvshow.nfo" <<'NFO'
 <?xml version="1.0" encoding="UTF-8"?>

@@ -10,9 +10,10 @@ PYTHONPATH=.deps python3 -m videoshelf add /tmp/vs/lib
 PYTHONPATH=.deps python3 -m videoshelf ui -p 18921 --no-scan &
 export PLAYWRIGHT=/path/to/node_modules/playwright
 node tests/e2e/check.cjs 18921          # API, playability verdicts, playback after a seek, subtitles, pictures
+node tests/e2e/convert.cjs 18921 /tmp/vs/video-shelf-data/converted /tmp/vs   # converting in the player
 node tests/e2e/ui.cjs 18921 /tmp/vs     # the page, light and dark, phone width; screenshots in /tmp/vs
 ```
 
-Expected on Linux Chrome: every check passes. `check.cjs` expects HEVC to be refused; on a computer that decodes HEVC, run it with `HEVC=1`. Start each `ui.cjs` run from a fresh database: progress from an earlier run changes what Continue watching shows.
+Expected on Linux Chrome: every check passes. `check.cjs` expects HEVC to be refused; on a computer that decodes HEVC, run it with `HEVC=1`. Start each `ui.cjs` and `convert.cjs` run from a fresh database: progress from an earlier run changes what Continue watching shows.
 
 `prototype_server.py` and `prototype_checks.cjs` are phase 0's prototype (harbor's `docs/plan-video.md`), kept as they ran: HLS through hls.js and the measurements behind the plan.

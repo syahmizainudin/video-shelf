@@ -21,6 +21,7 @@ PREFIX = "/api/video/"
 WATCH, MANAGE = "video.watch", "video.manage"
 POST_NEEDS = {
     "progress": WATCH,
+    "convert": WATCH,
     "watched": WATCH,
     "favourite": WATCH,
     "add-root": MANAGE,
@@ -118,6 +119,16 @@ class VideoAPI:
                 path = self.lib.file_of(int(query.get("id", "")), vis)
                 ctype = STREAM_TYPES.get(path.suffix.lower(), "application/octet-stream")
                 return 200, {"Content-Type": ctype, "Cache-Control": "private, max-age=3600"}, FileBody(path)
+            if action == "converted":
+                ep = self.lib.episode(int(query.get("id", "")), visible=vis)
+                path = self.lib.converter.file_of(ep, str(query.get("audio", "")))
+                if path is None:
+                    return _json({"error": "not converted (any more)"}, 404)
+                return (
+                    200,
+                    {"Content-Type": "video/mp4", "Cache-Control": "private, max-age=3600"},
+                    FileBody(path),
+                )
             if action in ("thumb", "poster"):
                 get = self.lib.thumb if action == "thumb" else self.lib.poster
                 got = get(int(query.get("id", "")), vis)
@@ -132,10 +143,12 @@ class VideoAPI:
                     {"Content-Type": "text/vtt; charset=utf-8", "Cache-Control": "private, max-age=86400"},
                     data,
                 )
-        except KeyError:
+        except (KeyError, FileNotFoundError):
             return _json({"error": "not found"}, 404)
         except ValueError as e:
-            return _json({"error": str(e) if action == "subs" else "a number id is needed"}, 400)
+            return _json(
+                {"error": str(e) if action in ("subs", "converted") else "a number id is needed"}, 400
+            )
         return _json({"error": "not found"}, 404)
 
     def _cont(self, c: dict) -> dict:
@@ -150,6 +163,16 @@ class VideoAPI:
             return 403, DENIED
         user, vis = self.user_of(), self.visible()
         try:
+            if action == "convert":
+                # A POST, so another site can't start one. Asked again every second or two while
+                # waiting and every minute while watching, which keeps the job or its copy alive.
+                return 200, self.lib.converter.request(
+                    self.lib.episode(int(body["id"]), visible=vis),
+                    str(body.get("audio", "")),
+                    guest=user is None,
+                    ahead=body.get("ahead") is True,
+                    retry=body.get("retry") is True,
+                )
             if action in ("progress", "watched", "favourite"):
                 if action == "favourite":
                     self.lib.show(int(body["id"]), user, vis)  # 404 when it isn't visible
@@ -180,7 +203,7 @@ class VideoAPI:
                     return 404, {"error": "no such folder"}
                 return 200, {"ok": True}
             return 200, {"scan": self._start_scan()}  # scan
-        except KeyError:
+        except (KeyError, FileNotFoundError):
             return 404, {"error": "not found"}
         except (TypeError, ValueError) as e:
             return 400, {"error": str(e)}

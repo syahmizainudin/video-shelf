@@ -34,26 +34,27 @@ const check = (ok, what) => {
   const expected = {
     "Test.Show.S01E01.Pilot.720p.WEB.mp4": "direct",
     "Test.Show.S01E02.mkv": "direct",
-    "Test.Show.S01E03.mkv": "no-sound",
+    "Test.Show.S01E03.mkv": "convert",
     "Test.Show.S01E04.mkv": process.env.HEVC === "1" ? "direct" : "no",
     "Test.Show.S01E05.mkv": "direct",
     "Test.Show.S02E01.webm": "direct",
     "Test.Show.S02E02.mkv": "direct", // FLAC
     "Test.Show.S02E03.mkv": "direct", // Opus
-    "Test.Show.S02E04.mkv": "no-sound", // E-AC3
-    "Test.Show.S02E05.mkv": "no-sound", // DTS
+    "Test.Show.S02E04.mkv": "convert", // E-AC3
+    "Test.Show.S02E05.mkv": "convert", // DTS
+    "Test.Show.S02E06.ts": "convert", // H.264/AAC in MPEG-TS: repackaged
   };
   for (const [name, want] of Object.entries(expected)) {
     const got = await page.evaluate((ep) => playable(ep), byName[name]);
     check(got.kind === want, `${name}: ${got.kind}${got.reason ? ` (${got.reason})` : ""}, expected ${want}`);
   }
 
-  // Every "direct" one really decodes picture and sound through /api/video/stream, and every "no-sound"
-  // one decodes picture but no sound: the verdict matches what the browser does.
-  for (const [name, want] of Object.entries(expected)) {
-    if (want === "no") continue;
-    const r = await page.evaluate(
-      (id) =>
+  // Every "direct" one really decodes picture and sound through /api/video/stream, and every "convert"
+  // one that opens decodes picture but no sound: the verdict matches what the browser does. Its converted
+  // copy then plays with sound.
+  const play = (url) =>
+    page.evaluate(
+      (src) =>
         new Promise((ok) => {
           const v = document.createElement("video");
           document.body.appendChild(v);
@@ -66,14 +67,39 @@ const check = (ok, what) => {
                 (e) => ok({ err: String(e) }),
               );
           };
-          v.src = `/api/video/stream?id=${id}`;
+          v.src = src;
           setTimeout(() => ok({ err: "timeout" }), 10000);
         }),
-      byName[name].id,
+      url,
     );
-    const sound = want === "direct" ? r.audio > 0 : r.audio === 0;
-    check(!r.err && r.frames > 0 && sound && r.t >= 10, `${name} plays after a seek, ${want === "direct" ? "with" : "without"} sound: ${JSON.stringify(r)}`);
-  }
+  const convert = (id, audio) =>
+    page.evaluate(async (body) => {
+      for (let i = 0; i < 100; i++) {
+        const r = await fetch("/api/video/convert", { method: "POST", headers: { "Content-Type": "application/json" }, body });
+        const a = await r.json();
+        if (a.state !== "waiting" && a.state !== "running") return a.state;
+        await new Promise((ok) => setTimeout(ok, 200));
+      }
+      return "timeout";
+    }, JSON.stringify({ id, audio }));
+  const one = async ([name, want]) => {
+    if (want === "no") return;
+    const id = byName[name].id;
+    if (!name.endsWith(".ts")) {
+      const r = await play(`/api/video/stream?id=${id}`);
+      const sound = want === "direct" ? r.audio > 0 : r.audio === 0;
+      check(!r.err && r.frames > 0 && sound && r.t >= 10, `${name} plays after a seek, ${want === "direct" ? "with" : "without"} sound: ${JSON.stringify(r)}`);
+    }
+    if (want !== "convert") return;
+    const audio = name.endsWith(".ts") ? "copy" : "aac";
+    const got = await page.evaluate((ep) => playable(ep), byName[name]);
+    check(got.audio === audio, `${name}: sound ${got.audio}`);
+    const state = await convert(id, audio);
+    const c = await play(`/api/video/converted?id=${id}&audio=${audio}`);
+    check(state === "ready" && !c.err && c.frames > 0 && c.audio > 0 && c.t >= 10, `${name} converted (${state}) plays after a seek, with sound: ${JSON.stringify(c)}`);
+  };
+  const names = Object.entries(expected);
+  for (let i = 0; i < names.length; i += 3) await Promise.all(names.slice(i, i + 3).map(one));
 
   // Subtitles: the sidecar and both embedded tracks as WebVTT.
   const anime = series.find((s) => s.title === "Anime Name");

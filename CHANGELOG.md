@@ -2,6 +2,13 @@
 
 Each release has a `## <version>` section. The release pipeline publishes that section as the GitHub release notes, and refuses to release a version without one.
 
+## Unreleased
+
+- **Sound the browser can't play is converted** (AC3, E-AC3, DTS, TrueHD to AAC stereo), and a file it can't open (`.ts`, `.avi`) is repackaged. ffmpeg makes an MP4 copy with the picture untouched; the player shows its progress and starts when it's done. **Play without sound now** skips the wait.
+- The next episode is converted while you watch, and gives way when somebody is waiting for another one.
+- Copies are kept in the data folder's `converted/`, up to 20 GB (`ui --cache-gb`); the longest unused go first, never one being watched. One conversion runs at a time (`ui --streams`).
+- **For a host:** `Library(streams=, guest_streams=, cache_bytes=)`, also changeable on `Library.converter`; `POST convert` and `GET converted`, both under `video.watch`. `Library.close()` stops conversions.
+
 ## 0.1.0
 
 - **First release:** a library of your own video series, played in the browser.

@@ -1,0 +1,317 @@
+"""The converter: jobs, limits and the cache, with a stand-in ffmpeg that waits to be told, plus one
+real conversion (skipped without ffmpeg)."""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from cbzwebp.web import FileBody
+from helpers import HAVE_FFMPEG, CountingProbe, make_clip, video
+
+from videoshelf import convert as C
+from videoshelf.library import Library
+from videoshelf.web import VideoAPI
+
+# Writes its output, reports half way, then waits for "<gate>/<original's name>": "ok" or "fail".
+FAKE = """#!{python}
+import pathlib, sys, time
+src, out = sys.argv[sys.argv.index("-i") + 1], pathlib.Path(sys.argv[-1])
+out.write_bytes(b"converted " + pathlib.Path(src).name.encode())
+print("out_time_us=720000000", flush=True)
+gate = pathlib.Path({gate!r}) / pathlib.Path(src).name
+for _ in range(1000):
+    if gate.exists():
+        break
+    time.sleep(0.02)
+if gate.read_text() == "fail":
+    print("first line", file=sys.stderr)
+    sys.exit(src + ": broken")
+"""
+
+
+class ConvertBase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.root, self.gate = self.dir / "lib", self.dir / "gate"
+        self.gate.mkdir()
+        for n in (1, 2, 3):
+            video(self.root / "S" / f"S01E0{n}.ac3.mkv")
+        ffmpeg = self.dir / "ffmpeg"
+        ffmpeg.write_text(FAKE.format(python=sys.executable, gate=str(self.gate)))
+        ffmpeg.chmod(0o755)
+        self.lib = Library(self.dir / "video.db", ffmpeg=str(ffmpeg), probe=CountingProbe())
+        self.lib.add_root(str(self.root))
+        self.conv = self.lib.converter
+        self.user, self.vis = 1, None
+        self.api = VideoAPI(self.lib, user_of=lambda: self.user, visible=lambda: self.vis)
+        self.ids = [e["id"] for e in self.lib.episodes_of(self.lib.series_list()[0]["id"])]
+        patch = mock.patch.object(C, "TICK", 0.02)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def tearDown(self):
+        self.lib.close()
+        self.tmp.cleanup()
+
+    def ask(self, n, **body):
+        status, answer = self.api.post("convert", {"id": self.ids[n], "audio": "aac", **body})
+        self.assertEqual(status, 200, answer)
+        return answer
+
+    def finish(self, n, how="ok"):
+        tmp = self.gate / "tmp"
+        tmp.write_text(how)
+        os.replace(tmp, self.gate / f"S01E0{n + 1}.ac3.mkv")
+
+    def until(self, check, what=""):
+        end = time.monotonic() + 10
+        while time.monotonic() < end:
+            if check():
+                return
+            time.sleep(0.01)
+        self.fail(f"never happened: {what}")
+
+    def until_state(self, n, state, **body):
+        self.until(lambda: self.ask(n, **body)["state"] == state, f"{n} {state}")
+
+    def files(self):
+        return sorted(p.name for p in self.conv.folder.iterdir()) if self.conv.folder.is_dir() else []
+
+
+class JobTests(ConvertBase):
+    def test_from_asking_to_playing(self):
+        self.assertEqual(self.ask(0)["state"], "waiting")
+        self.until(lambda: self.ask(0).get("progress") == 0.5, "half way")
+        q = {"id": str(self.ids[0]), "audio": "aac"}
+        self.assertEqual(self.api.get("converted", q)[0], 404)  # never a half-made file
+        self.finish(0)
+        self.until_state(0, "ready")
+        status, headers, body = self.api.get("converted", q)
+        self.assertEqual((status, headers["Content-Type"]), (200, "video/mp4"))
+        self.assertIsInstance(body, FileBody)
+        self.assertEqual(body.path.read_bytes(), b"converted S01E01.ac3.mkv")
+        self.assertEqual(body.path.parent, self.lib.data_dir / "converted")
+        self.assertEqual(len(list((self.root / "S").iterdir())), 3)  # nothing next to the videos
+
+    def test_a_changed_original_is_converted_again(self):
+        self.finish(0)
+        self.until_state(0, "ready")
+        video(self.root / "S" / "S01E01.ac3.mkv", b"video-longer-now")
+        self.assertEqual(self.ask(0)["state"], "waiting")
+
+    def test_a_failure_says_why_without_the_path_and_can_be_retried(self):
+        self.finish(0, "fail")
+        self.until_state(0, "failed")
+        answer = self.ask(0)
+        self.assertIn("S01E01.ac3.mkv: broken", answer["error"])
+        self.assertNotIn(str(self.root), answer["error"])
+        self.assertEqual(self.files(), [])
+        self.finish(0)
+        self.assertEqual(self.ask(0)["state"], "failed")  # not tried again by itself
+        self.assertEqual(self.ask(0, retry=True)["state"], "waiting")
+        self.until_state(0, "ready")
+
+    def test_no_ffmpeg(self):
+        self.conv.ffmpeg = str(self.dir / "none")
+        self.until_state(0, "failed")
+        self.assertIn("cannot run", self.ask(0)["error"])
+
+    def test_one_at_a_time(self):
+        self.until_state(0, "running")
+        self.ask(1)
+        time.sleep(0.1)
+        self.assertEqual(self.ask(1)["state"], "waiting")
+        self.finish(0)
+        self.until_state(1, "running")
+        self.conv.streams = 2  # changed while running
+        self.until_state(2, "running")
+        self.assertEqual(self.ask(1)["state"], "running")
+
+    def test_a_job_nobody_asks_about_stops(self):
+        self.until_state(0, "running")
+        self.ask(1)
+        with mock.patch.object(C, "IDLE", 0.05):
+            self.until(lambda: not self.conv._jobs, "jobs dropped")
+        self.assertEqual(self.files(), [])
+        self.until(lambda: self.conv._thread is None, "scheduler ended")
+        self.finish(0)
+        self.until_state(0, "ready")  # and starts again when asked
+
+    def test_ahead_gives_way_to_somebody_waiting(self):
+        self.until_state(1, "running", ahead=True)
+        self.until_state(0, "running")
+        self.assertEqual(self.ask(1, ahead=True)["state"], "waiting")
+        self.finish(0)
+        self.until_state(1, "running", ahead=True)
+
+    def test_somebody_waiting_is_not_pushed_out(self):
+        self.until_state(1, "running", ahead=True)
+        self.ask(1)  # opened now, so it's no longer ahead of time
+        self.ask(0)
+        time.sleep(0.1)
+        self.assertEqual(self.ask(1)["state"], "running")
+
+    def test_close_stops_jobs_and_leaves_no_parts(self):
+        self.until_state(0, "running")
+        self.ask(1)  # waiting: must not start as the first one is stopped
+        self.until(lambda: self.files(), "a part")
+        proc = next(iter(self.conv._jobs.values())).proc
+        self.lib.close()
+        self.assertIsNotNone(proc.poll())
+        self.assertEqual(self.files(), [])
+        self.assertEqual(self.conv.request(self.fake_episode(), "aac")["state"], "off")
+
+    def fake_episode(self):
+        return {
+            "id": 1,
+            "path": str(self.root / "S" / "S01E01.ac3.mkv"),
+            "video": {"codec": "h264"},
+            "audio": [],
+            "duration": 1,
+        }
+
+    def test_parts_from_a_killed_process_are_removed(self):
+        self.conv.folder.mkdir(parents=True)
+        (self.conv.folder / "9-9-9-aac.part.mp4").write_bytes(b"x")
+        self.finish(0)
+        self.until_state(0, "ready")
+        self.assertEqual(len(self.files()), 1)
+
+    def test_what_cannot_work_is_refused(self):
+        for body in ({"audio": "mp3"}, {"audio": ""}, {"audio": "aac -y /etc/passwd"}):
+            self.assertEqual(self.api.post("convert", {"id": self.ids[0], **body})[0], 400, body)
+        self.assertEqual(self.api.post("convert", {"id": 999, "audio": "aac"})[0], 404)
+        ep = self.fake_episode()
+        with self.assertRaises(ValueError):
+            self.conv.request(ep | {"video": {"codec": "mpeg4"}}, "aac")
+        with self.assertRaises(ValueError):
+            self.conv.request(ep | {"audio": [{"codec": "dts"}]}, "copy")
+        (self.root / "S" / "S01E01.ac3.mkv").unlink()
+        self.assertEqual(self.api.post("convert", {"id": self.ids[0], "audio": "aac"})[0], 404)
+
+    def test_hidden_folders_and_permissions(self):
+        self.finish(0)
+        self.until_state(0, "ready")
+        q = {"id": str(self.ids[0]), "audio": "aac"}
+        self.vis = set()
+        self.assertEqual(self.api.post("convert", {"id": self.ids[0], "audio": "aac"})[0], 404)
+        self.assertEqual(self.api.get("converted", q)[0], 404)
+        self.vis, self.api.can = None, lambda p: False
+        self.assertEqual(self.api.post("convert", {"id": self.ids[0], "audio": "aac"})[0], 403)
+        self.assertEqual(self.api.get("converted", q)[0], 403)
+
+
+class GuestTests(ConvertBase):
+    def test_guests_have_their_own_limit(self):
+        self.conv.streams = 3
+        self.user = None
+        self.until_state(0, "running")
+        self.ask(1)
+        time.sleep(0.1)
+        self.assertEqual(self.ask(1)["state"], "waiting")
+        self.user = 1
+        self.until_state(1, "running")  # a signed-in user wants it too
+
+    def test_guests_can_be_kept_to_what_is_already_converted(self):
+        self.conv.guest_streams = 0
+        self.user = None
+        self.assertEqual(self.ask(0)["state"], "off")
+        self.user = 1
+        self.finish(0)
+        self.until_state(0, "ready")
+        self.user = None
+        self.assertEqual(self.ask(0)["state"], "ready")
+
+    def test_a_guest_does_not_push_out_a_users_next_episode(self):
+        self.until_state(1, "running", ahead=True)
+        self.user = None
+        self.ask(0)
+        time.sleep(0.1)
+        self.assertEqual(self.ask(0)["state"], "waiting")
+
+    def test_converting_turned_off(self):
+        self.conv.streams = 0
+        self.assertEqual(self.ask(0)["state"], "off")
+
+
+class CacheTests(ConvertBase):
+    SIZE = len(b"video-bytes")
+
+    def old(self, n, seconds=C.IN_USE + 60):
+        out, _ = self.conv._out(self.lib.episode(self.ids[n]), "aac")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"x" * self.SIZE)
+        os.utime(out, (time.time() - seconds,) * 2)
+        return out
+
+    def test_the_longest_unused_goes_first(self):
+        a, b = self.old(0, 5000), self.old(1, 9000)
+        self.conv.cache_bytes = 2 * self.SIZE
+        self.until_state(2, "running")
+        self.assertTrue(a.exists())
+        self.assertFalse(b.exists())
+
+    def test_a_copy_in_use_stays_and_the_new_one_waits(self):
+        a = self.old(0)
+        self.conv.cache_bytes = self.SIZE
+        self.assertEqual(self.ask(0)["state"], "ready")  # the player's report counts as use
+        self.until(lambda: "room" in self.ask(1).get("note", ""), "waiting for room")
+        self.assertTrue(a.exists())
+        os.utime(a, (1, 1))
+        self.until_state(1, "running")
+
+    def test_a_file_that_can_never_fit(self):
+        a = self.old(0)
+        self.conv.cache_bytes = self.SIZE - 1
+        self.until_state(1, "failed")
+        self.assertIn("space for converted files", self.ask(1)["error"])
+        self.assertTrue(a.exists())  # nothing removed for nothing
+
+    def test_a_full_disk(self):
+        with mock.patch.object(C.shutil, "disk_usage", return_value=mock.Mock(free=3)):
+            self.until_state(1, "failed")
+        self.assertIn("free disk space", self.ask(1)["error"])
+
+
+@unittest.skipUnless(HAVE_FFMPEG, "needs ffmpeg")
+class RealConvertTests(unittest.TestCase):
+    def streams(self, path):
+        done = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_streams", "-of", "json", str(path)],
+            capture_output=True,
+            check=True,
+        )
+        return json.loads(done.stdout)["streams"]
+
+    def test_ac3_to_aac_keeps_the_picture(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "lib"
+            make_clip(root / "Show" / "S01E01.mkv", extra=["-c:a", "ac3", "-ac", "6"])
+            lib = Library(Path(tmp) / "video.db")
+            self.addCleanup(lib.close)
+            lib.add_root(str(root))
+            ep = lib.episode(lib.episodes_of(1)[0]["id"])
+            self.assertEqual(ep["audio"][0]["codec"], "ac3")
+            for audio, codec, channels in (("aac", "aac", 2), ("copy", "ac3", 6)):
+                end = time.monotonic() + 30
+                while (got := lib.converter.request(ep, audio))["state"] != "ready":
+                    self.assertNotEqual(got["state"], "failed", got)
+                    self.assertLess(time.monotonic(), end)
+                    time.sleep(0.05)
+                out = lib.converter.file_of(ep, audio)
+                v, a = self.streams(out)  # no subtitle or chapter track
+                self.assertEqual((v["codec_name"], v["width"]), ("h264", 320))
+                self.assertEqual((a["codec_name"], a["channels"]), (codec, channels))
+                data = out.read_bytes()
+                self.assertLess(data.index(b"moov"), data.index(b"mdat"))  # plays before it's all read
+
+
+if __name__ == "__main__":
+    unittest.main()

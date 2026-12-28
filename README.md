@@ -2,11 +2,12 @@
 
 A library and browser player for your own video series. Point it at a folder of series, browse them by poster, and watch in the browser. Where you stopped, what you've watched and your favourites are kept on the server for each user, so they follow you to any browser.
 
-- **Plays files as they are.** No conversion: the browser gets the file itself, and seeking works. Tested in Chrome: MP4 and MKV with H.264 (8- and 10-bit) and AAC, FLAC or Opus sound, and WebM with VP9 and Opus. HEVC plays where the computer can decode it in hardware.
-- **Asks the browser first.** Before playing, the page checks what this browser can decode. A file it can't play says why ("can't decode HEVC 10-bit video") instead of showing a black picture. A file whose sound it can't play (AC3, E-AC3, DTS) offers **Play without sound**. Converting both is planned.
+- **Plays files as they are** where the browser can: it gets the file itself, and seeking works. Tested in Chrome: MP4 and MKV with H.264 (8- and 10-bit) and AAC, FLAC or Opus sound, and WebM with VP9 and Opus. HEVC plays where the computer can decode it in hardware.
+- **Asks the browser first.** Before playing, the page checks what this browser can decode. A file it can't play says why ("can't decode HEVC 10-bit video") instead of showing a black picture. Converting the picture isn't built.
+- **Converts what's cheap to convert.** Sound the browser can't play (AC3, E-AC3, DTS, TrueHD) becomes AAC stereo, and a file it can't open (`.ts`, `.avi`) is repackaged. ffmpeg makes an MP4 copy with the picture untouched, and it plays when it's finished: a 24-minute 1080p episode takes a minute or two. The next episode is converted while you watch, and **Play without sound now** skips the wait.
 - **Series, seasons and episodes from names.** `Season 1` / `Specials` folders, `S01E02`, `1x02`, dates, and anime numbering (`[Group] Show - 02 [1080p]`). Kodi `.nfo` files win over names.
-- **Subtitles** next to a file (`.srt`, `.vtt`, `.ass`, `Show.S01E02.en.srt`) and inside it (SRT, ASS) are shown as WebVTT. ASS styling isn't kept yet. Picture subtitles (PGS) need converting, which is planned.
-- **Video folders are only read.** Thumbnails and converted subtitles go in video-shelf's own data folder.
+- **Subtitles** next to a file (`.srt`, `.vtt`, `.ass`, `Show.S01E02.en.srt`) and inside it (SRT, ASS) are shown as WebVTT. ASS styling isn't kept yet. Picture subtitles (PGS) can't be shown.
+- **Video folders are only read.** Thumbnails, converted subtitles and converted copies go in video-shelf's own data folder.
 
 It runs on its own; harbor (a private project) will mount it as a Video tab.
 
@@ -30,13 +31,13 @@ video-shelf ui --open            # the library on http://127.0.0.1:8772/
 
 | Command | What it does |
 |---|---|
-| `ui [-p 8772] [--open] [--no-scan]` | The library page. Rescans the folders at start-up (in the background) unless `--no-scan`. |
+| `ui [-p 8772] [--open] [--no-scan] [--streams 1] [--cache-gb 20]` | The library page. Rescans the folders at start-up (in the background) unless `--no-scan`. `--streams`: files converted at once (0: never). `--cache-gb`: space for converted copies; the longest unused go first. |
 | `add FOLDER` | Add a folder of series and scan it. |
 | `scan` | Rescan every folder: new, changed and missing files. |
 | `roots` | List the folders. |
 | `list` | List the series and their episodes. |
 
-`--db` (or `VIDEO_SHELF_DB`) picks the database; the default is `~/.local/share/video-shelf/video.db`. Thumbnails and subtitles are kept in `video-shelf-data/` next to it. `--ffmpeg` and `--ffprobe` (or `VIDEO_SHELF_FFMPEG`, `VIDEO_SHELF_FFPROBE`) name the programs to run.
+`--db` (or `VIDEO_SHELF_DB`) picks the database; the default is `~/.local/share/video-shelf/video.db`. Thumbnails, subtitles and converted copies are kept in `video-shelf-data/` next to it. `--ffmpeg` and `--ffprobe` (or `VIDEO_SHELF_FFMPEG`, `VIDEO_SHELF_FFPROBE`) name the programs to run.
 
 ### How a folder is read
 

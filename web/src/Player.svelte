@@ -1,6 +1,9 @@
 <script>
   // The player: asks the browser first (playable.js), resumes where you stopped, reports progress every
   // 10 seconds, on pause and as the page closes, offers subtitles as WebVTT, and the next episode at the end.
+  // A file this browser can't play as it is waits here for the server's converted copy; asking for it
+  // again and again is also what keeps the server working on it, and what keeps the copy while it plays.
+  // While an episode plays, the next one is converted if it needs it.
   import { onMount } from "svelte";
   import { video, post, epNumber, clock } from "./api.js";
   import { playable } from "./playable.js";
@@ -10,6 +13,12 @@
   let error = $state("");
   let verdict = $state(null);
   let silentOk = $state(false); // "Play without sound" chosen
+  let conv = $state(null); // the server's answer about the copy: { state, progress, error, note }
+  let converted = $state(""); // the copy's address once it's ready
+  let startAt = 0; // where to carry on when the copy had to be made again
+  let convTimer = null;
+  let nextTimer = null;
+  let gone = false; // the player was left
   let resumedFrom = $state(0);
   let countdown = $state(0);
   let saveNote = $state("");
@@ -26,7 +35,9 @@
     video("episode", { id })
       .then((e) => {
         ep = e;
+        if (gone) return;
         verdict = playable(e);
+        if (verdict.kind === "convert") askCopy();
         const want = localStorage.getItem(SUBLANG);
         const pick =
           textSubs.find((t) => want && want !== "off" && t.lang === want) ||
@@ -39,6 +50,9 @@
     document.addEventListener("visibilitychange", onHide);
     addEventListener("pagehide", onHide);
     return () => {
+      gone = true;
+      clearTimeout(convTimer);
+      clearTimeout(nextTimer);
       send(true);
       clearInterval(timer);
       cancelNext();
@@ -47,6 +61,66 @@
       document.title = "Video";
     };
   });
+
+  async function askCopy(retry = false) {
+    clearTimeout(convTimer);
+    let wait = 1500;
+    try {
+      const r = await post("convert", { id: ep.id, audio: verdict.audio, retry });
+      if (gone || silentOk) return;
+      conv = r;
+      if (r.state === "ready") {
+        converted ||= `api/video/converted?id=${ep.id}&audio=${verdict.audio}&t=${Date.now()}`;
+        wait = 60000; // still watching: the copy stays
+      } else {
+        if (r.state === "failed" || r.state === "off") return;
+      }
+    } catch (e) {
+      if (gone) return;
+      if (!converted) conv = { state: conv?.state || "waiting", progress: conv?.progress || 0, note: `${e.message}; trying again` };
+      wait = 5000;
+    }
+    convTimer = setTimeout(askCopy, wait);
+  }
+
+  function playSilent() {
+    silentOk = true;
+    clearTimeout(convTimer); // the server stops when nobody asks any more
+  }
+
+  // The copy can be removed during a long pause: ask for it again and carry on from there. An error
+  // while the server still has it is a real one.
+  let askedAgain = false;
+  function onError() {
+    if (!converted) return;
+    const message = el?.error?.message;
+    if (askedAgain) {
+      error = `The converted file won't play: ${message || "the browser gave no reason"}.`;
+      return;
+    }
+    askedAgain = true;
+    startAt = el?.currentTime || startAt;
+    converted = "";
+    conv = null;
+    askCopy();
+  }
+
+  // The next episode, converted while this one plays. Asked about every 20 seconds until it's done.
+  async function prepareNext() {
+    clearTimeout(nextTimer);
+    if (!ep.next_id || gone) return;
+    try {
+      const v = playable(await video("episode", { id: ep.next_id }));
+      if (v.kind !== "convert") return;
+      const ask = async () => {
+        const r = await post("convert", { id: ep.next_id, audio: v.audio, ahead: true }).catch(() => ({ state: "waiting" }));
+        if (!gone && (r.state === "waiting" || r.state === "running")) nextTimer = setTimeout(ask, 20000);
+      };
+      if (!gone) await ask();
+    } catch {
+      // it's asked again when the next episode is opened
+    }
+  }
 
   // Subtitle choice → which <track> shows. Tracks are added by the markup below.
   $effect(() => {
@@ -72,17 +146,26 @@
   }
 
   function onLoaded() {
-    if (ep.position > 10 && !ep.watched && ep.position < (el.duration || ep.duration) - 5) {
+    if (startAt) {
+      el.currentTime = startAt;
+      startAt = 0;
+    } else if (ep.position > 10 && !ep.watched && ep.position < (el.duration || ep.duration) - 5) {
       el.currentTime = ep.position;
       resumedFrom = ep.position;
     }
     el.play().catch(() => {}); // a browser that blocks autoplay leaves the play button
   }
 
+  let nextAsked = false;
   function onPlay() {
+    if (!nextAsked) prepareNext();
+    nextAsked = true;
     cancelNext();
     clearInterval(timer);
-    timer = setInterval(() => send(), 10000);
+    timer = setInterval(() => {
+      askedAgain = false; // it has played for a while since the last time
+      send();
+    }, 10000);
   }
 
   function onPause() {
@@ -133,19 +216,29 @@
     {#if verdict.kind === "no"}
       <div class="center">
         <p>Can't play this in this browser yet: {verdict.reason}.</p>
-        <p class="note">Converting files is planned. Another browser or device may play it.</p>
+        <p class="note">Its picture would need converting, which video-shelf doesn't do. Another browser or device may play it.</p>
       </div>
-    {:else if verdict.kind === "no-sound" && !silentOk}
-      <div class="center">
-        <p>The picture will play, but {verdict.reason}.</p>
-        <p class="note">Converting the sound is planned.</p>
-        <button class="primary" onclick={() => (silentOk = true)}>Play without sound</button>
+    {:else if verdict.kind === "convert" && !converted && !silentOk}
+      <div class="center" aria-live="polite">
+        {#if conv && (conv.state === "failed" || conv.state === "off")}
+          <p>Can't play this as it is: {verdict.reason}. It couldn't be converted: {conv.error}.</p>
+          {#if conv.state === "failed"}<button class="primary" onclick={() => ((conv = null), askCopy(true))}>Try again</button>{/if}
+        {:else}
+          <p>{conv?.state === "running" ? "Converting" : "Waiting to convert"}: {verdict.reason}.</p>
+          <progress max="1" value={conv?.state === "running" ? conv.progress : 0} aria-label="Converted"></progress>
+          <p class="note">
+            {#if conv?.note}{conv.note}.
+            {:else if conv?.state === "running"}{Math.round(conv.progress * 100)}%. It starts playing when it's done.
+            {:else}It starts when the server is free.{/if}
+          </p>
+        {/if}
+        {#if verdict.silent}<button onclick={playSilent}>Play without sound now</button>{/if}
       </div>
     {:else}
       <!-- svelte-ignore a11y_media_has_caption -->
       <video
         bind:this={el}
-        src={`api/video/stream?id=${ep.id}`}
+        src={converted || `api/video/stream?id=${ep.id}`}
         controls
         playsinline
         preload="metadata"
@@ -153,6 +246,7 @@
         onplay={onPlay}
         onpause={onPause}
         onended={onEnded}
+        onerror={onError}
         onseeking={() => cancelNext()}
       >
         {#each textSubs as t (t.track)}
@@ -170,7 +264,7 @@
             {/each}
           </select>
         </label>
-        {#if pictureSubs.length}<span class="note">{pictureSubs.length} picture subtitle track(s) need converting (planned).</span>{/if}
+        {#if pictureSubs.length}<span class="note">{pictureSubs.length} picture subtitle track(s) can't be shown.</span>{/if}
         {#if resumedFrom}
           <span class="note">Resumed at {clock(resumedFrom)}.</span>
           <button class="small" onclick={startOver}>Start over</button>
@@ -201,6 +295,7 @@
   .note { color: #b8c0cc; }
   .grow { flex: 1; }
   .center { margin: auto; text-align: center; padding: 24px; max-width: 520px; }
+  .center progress { width: 100%; accent-color: var(--accent); }
   .next { position: fixed; right: 20px; bottom: 80px; background: var(--panel); color: var(--text); border-radius: 10px;
           padding: 12px 14px; box-shadow: var(--shadow); display: flex; gap: 10px; align-items: center; }
   .next .go { color: var(--accent); font-weight: 600; }

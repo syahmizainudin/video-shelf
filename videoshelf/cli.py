@@ -34,6 +34,12 @@ def build_parser() -> argparse.ArgumentParser:
     u.add_argument("-p", "--port", type=int, default=8772, help="page port on 127.0.0.1 (default 8772)")
     u.add_argument("--open", action="store_true", help="open it in a browser")
     u.add_argument("--no-scan", action="store_true", help="don't rescan the folders at start-up")
+    u.add_argument(
+        "--streams", type=int, default=1, help="most files converted at the same time (default 1; 0: never)"
+    )
+    u.add_argument(
+        "--cache-gb", type=float, default=20, help="most space converted files may take, in GB (default 20)"
+    )
     a = sub.add_parser("add", help="add a folder of series and scan it")
     a.add_argument("folder")
     sub.add_parser("scan", help="rescan every folder for new, changed and missing videos")
@@ -109,6 +115,8 @@ def _number(e: dict) -> str:
 def cmd_ui(lib: Library, args) -> int:
     from .web import serve_video
 
+    lib.converter.streams = max(args.streams, 0)
+    lib.converter.cache_bytes = int(max(args.cache_gb, 0) * 1024**3)
     try:
         server, api = serve_video(args.port, lib)
     except OSError as e:
