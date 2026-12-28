@@ -8,7 +8,20 @@ from unittest import mock
 
 from helpers import HAVE_FFMPEG, JPEG, CountingProbe, fake_probe, make_clip, video
 
+from videoshelf import library
 from videoshelf.library import Library
+
+ASS = """[Script Info]
+ScriptType: v4.00+
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize
+Style: Default,Fancy,40
+
+[Events]
+Format: Layer, Start, End, Style, Text
+Dialogue: 0,0:00:00.00,0:00:01.00,Default,{\\pos(10,20)}Hi
+"""
 
 
 class Base(unittest.TestCase):
@@ -310,6 +323,52 @@ class RealFfmpegTests(unittest.TestCase):
         self.assertIn(b"Hello", vtt)
         with self.assertRaises(KeyError):
             self.lib.subtitle(self.ep["id"], "s9")
+
+    def test_styled_track_and_attached_fonts(self):
+        tmp = Path(self.tmp.name)
+        font, note = tmp / "Font.ttf", tmp / "note.txt"
+        font.write_bytes(b"\x00\x01\x00\x00" + b"glyphs" * 50)
+        note.write_text("not a font")
+        extra = ["-attach", str(font), "-metadata:s:t:0", "mimetype=font/ttf"]
+        extra += ["-metadata:s:t:0", "filename=../../evil.ttf"]
+        extra += ["-attach", str(note), "-metadata:s:t:1", "mimetype=font/ttf"]
+        extra += ["-attach", str(font), "-metadata:s:t:2", "mimetype=font/ttf"]  # the same one twice
+        for n in (1, 2):
+            path = self.root / "Fonts" / f"Fonts.S01E0{n}.mkv"
+            make_clip(path, seconds=n, extra=extra)
+            path.with_suffix(".en.ass").write_text(ASS)
+        self.lib.scan()
+        show = next(s for s in self.lib.series_list() if s["title"] == "Fonts")
+        eps = [e["id"] for e in self.lib.episodes_of(show["id"])]
+        tracks = {t["track"]: t for t in self.lib.episode(eps[0])["subs"]}
+        self.assertEqual([tracks["x0"]["styled"], tracks["s0"]["styled"]], [True, False])
+
+        styled = self.lib.subtitle(eps[0], "x0", styled=True).decode()
+        self.assertIn("Style: Default,Fancy,40", styled)
+        self.assertIn("{\\pos(10,20)}Hi", styled)
+        self.assertIn(b"WEBVTT", self.lib.subtitle(eps[0], "x0"))  # and still as plain text
+        with self.assertRaises(ValueError):
+            self.lib.subtitle(eps[0], "s0", styled=True)  # SRT has no styles
+
+        names = self.lib.fonts(eps[0])
+        self.assertEqual(len(names), 1)  # the text file isn't a font, the copy is the same font
+        self.assertEqual(self.lib.font(eps[0], names[0]).read_bytes(), font.read_bytes())
+        self.assertEqual(self.lib.fonts(eps[1]), names)
+        kept = sorted(p.name for p in (self.lib.data_dir / "fonts").iterdir())
+        self.assertEqual([n for n in kept if n.endswith(".font")], [f"{names[0]}.font"])  # one file for both
+        self.assertEqual(len(kept), 3)  # and the two listings: nothing left from taking them out
+        self.assertEqual(list(tmp.rglob("evil.ttf")), [])
+
+        with mock.patch.object(library, "attachment_sizes", side_effect=AssertionError("asked again")):
+            self.assertEqual(self.lib.fonts(eps[0]), names)
+        self.lib.font(eps[0], names[0]).unlink()
+        self.assertEqual(self.lib.fonts(eps[0]), names)  # gone from the cache: taken out again
+        with mock.patch.object(library, "FONT_MAX", 10):
+            self.lib.clear_cache()
+            self.assertEqual(self.lib.fonts(eps[0]), [])
+        for bad in ("../video.db", "", "0" * 64):
+            with self.assertRaises(KeyError):
+                self.lib.font(eps[0], bad)
 
     def test_fake_probe_matches_real_shape(self):
         real = self.lib._probe(self.root / "Show" / "Show.S01E01.mkv")

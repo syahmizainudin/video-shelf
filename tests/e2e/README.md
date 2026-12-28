@@ -14,6 +14,14 @@ node tests/e2e/convert.cjs 18921 /tmp/vs/video-shelf-data/converted /tmp/vs   # 
 node tests/e2e/ui.cjs 18921 /tmp/vs     # the page, light and dark, phone width; screenshots in /tmp/vs
 ```
 
+Styled subtitles have their own small library (a plain blue picture, so red pixels are the subtitle):
+
+```bash
+tests/fixtures/make_styled.sh /tmp/vs/styled && export VIDEO_SHELF_DB=/tmp/vs/styled.db
+PYTHONPATH=.deps python3 -m videoshelf add /tmp/vs/styled && PYTHONPATH=.deps python3 -m videoshelf ui -p 18922 --no-scan &
+node tests/e2e/styled.cjs 18922 /tmp/vs
+```
+
 Expected on Linux Chrome: every check passes. `check.cjs` expects HEVC to be refused; on a computer that decodes HEVC, run it with `HEVC=1`. Start each `ui.cjs` and `convert.cjs` run from a fresh database: progress from an earlier run changes what Continue watching shows.
 
 `prototype_server.py` and `prototype_checks.cjs` are phase 0's prototype (harbor's `docs/plan-video.md`), kept as they ran: HLS through hls.js and the measurements behind the plan.

@@ -2,6 +2,13 @@
 
 Each release has a `## <version>` section. The release pipeline publishes that section as the GitHub release notes, and refuses to release a version without one.
 
+## Unreleased
+
+- **ASS subtitles keep their styles:** fonts attached to the video, colours, positions and effects, drawn over the picture by [JASSUB](https://github.com/ThaUnknown/jassub) 2.5.38. It works offline and looks up no fonts online. Where it can't start, the track shows as plain text, as before.
+- While a styled track is on, the player has its own **Full screen** button, because the browser's would leave the subtitles behind.
+- The package is about 2.3 MB bigger (`videoshelf/ass/`, loaded only when a styled track is chosen), and holds software under other licences, LGPL-2.1-or-later among them: see `videoshelf/ass/THIRD_PARTY.txt`.
+- **For a host:** three new GETs under `video.watch`: `fonts`, `font` and `asset`; `subs` takes `styled=1`. A host that lists what signed-out visitors may ask for needs to add them.
+
 ## 0.2.0
 
 - **Sound the browser can't play is converted** (AC3, E-AC3, DTS, TrueHD to AAC stereo), and a file it can't open (`.ts`, `.avi`) is repackaged. ffmpeg makes an MP4 copy with the picture untouched; the player shows its progress and starts when it's done. **Play without sound now** skips the wait.

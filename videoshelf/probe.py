@@ -13,6 +13,7 @@ import json
 import subprocess
 
 PROBE_TIMEOUT = 60  # seconds for one ffprobe run (a file on a slow disk)
+STYLED_SUBS = {"ass", "ssa"}  # text with fonts, colours and positions, drawn by JASSUB in the page
 TEXT_SUBS = {"subrip", "srt", "ass", "ssa", "webvtt", "mov_text", "text"}
 
 # ffprobe's H.264 profile name → profile_idc and constraint byte, as hex for avc1.PPCCLL.
@@ -53,6 +54,12 @@ def run_ffprobe(path: str, ffprobe: str = "ffprobe", timeout: float = PROBE_TIME
         return json.loads(done.stdout)
     except ValueError as e:
         raise ProbeError("ffprobe gave no JSON") from e
+
+
+def attachment_sizes(path: str, ffprobe: str = "ffprobe") -> list[int]:
+    """The size of each file attached to a video (a Matroska's fonts), in the order ffmpeg counts them."""
+    streams = run_ffprobe(str(path), ffprobe).get("streams") or []
+    return [_int(s.get("extradata_size"), 0) for s in streams if s.get("codec_type") == "attachment"]
 
 
 def bits_of(stream: dict) -> int:

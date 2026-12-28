@@ -66,10 +66,10 @@ jobs:
         working-directory: web
       - run: npm run build
         working-directory: web
-      - name: The committed app.js matches the source
+      - name: The committed app.js and ass/ match the source
         run: |
           git status --porcelain
-          git diff --exit-code -- videoshelf/app.js
+          git diff --exit-code -- videoshelf/app.js videoshelf/ass
           test -z "$(git status --porcelain)"
 
   package:
@@ -84,7 +84,7 @@ jobs:
       - name: Build sdist and wheel
         run: python -m build
       - name: The wheel holds the page
-        run: python -c "import zipfile,glob; n=zipfile.ZipFile(glob.glob('dist/*.whl')[0]).namelist(); assert 'videoshelf/app.js' in n and 'videoshelf/ui.html' in n, n"
+        run: python -c "import zipfile,glob; n=zipfile.ZipFile(glob.glob('dist/*.whl')[0]).namelist(); assert {'videoshelf/app.js', 'videoshelf/ui.html', 'videoshelf/ass/jassub.wasm', 'videoshelf/ass/THIRD_PARTY.txt'} <= set(n), n"
       - name: Install the wheel in a clean venv, add a clip and stream it
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q ffmpeg

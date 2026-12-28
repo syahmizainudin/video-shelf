@@ -17,6 +17,7 @@ A library and browser player for your own video series, with progress per user. 
 | `videoshelf/ui.html` | The page's static part: styles (harbor's colour tokens) and `#app` |
 | `videoshelf/app.js` | The page's code, **built** from `web/` and committed. Never edit by hand |
 | `web/` | The page's source (Svelte 5, Vite; exact pins, `package-lock.json` committed). `src/playable.js` decides what the browser can play; `test/` runs with `node --test` |
+| `videoshelf/ass/` | What draws styled subtitles: JASSUB's worker (**built** from `web/`), its WebAssembly, loader and default font (copied from the npm package), and `THIRD_PARTY.txt` |
 | `videoshelf/cli.py` | `video-shelf ui`, `add`, `scan`, `roots`, `list` |
 | `tests/` | Unit tests over fake videos (`helpers.video`, `fake_probe`), plus real-ffmpeg tests that skip without it; `tests/fixtures/` builds generated clips; `tests/e2e/` is the by-hand browser check |
 | `ci/release_notes.py`, `.github/workflows/` | Release gate, CI and release pipelines, as in the other tools |
@@ -25,7 +26,7 @@ The only Python dependency is cbz-webp (pinned by tag): the guarded server (`ser
 
 ## Never change the user's videos
 
-Library folders are only read: no writes, renames or deletes, and nothing made next to a video. Thumbnails, WebVTT subtitles and converted copies go in `Library.data_dir` (`video-shelf-data/` next to the database), through a temp file and `os.replace`. `clear_cache` only touches that folder.
+Library folders are only read: no writes, renames or deletes, and nothing made next to a video. Thumbnails, subtitles, their fonts and converted copies go in `Library.data_dir` (`video-shelf-data/` next to the database), through a temp file and `os.replace`. `clear_cache` only touches that folder.
 
 Removing a folder, or a file going missing, marks it `missing` and keeps its progress and favourites. Never delete user data because a file is gone.
 
@@ -54,6 +55,16 @@ Removing a folder, or a file going missing, marks it `missing` and keeps its pro
 - An error shown to the page must not hold a server path.
 - Tests use a stand-in ffmpeg that waits to be told (`ConvertBase`).
 
+## Styled subtitles (`web/src/styled.js`, `videoshelf/ass/`)
+
+- An ASS track is drawn by JASSUB (libass as WebAssembly) on a canvas over the video, from `subs?styled=1` and the video's own fonts. Every other text track, and any ASS track that can't be drawn, is a WebVTT `<track>`. Keep that fallback.
+- **Attached fonts are somebody else's files.** They are dumped by number, never by the name in the file, kept only when they start like a font and fit the limits (`FONT_MAX`, `FONTS_MAX`, `FONTS_COUNT`), and stored by content hash, because a season's episodes usually carry the same ones. `font` serves only a hash the episode's own video has. ffmpeg exits with an error after `-dump_attachment` even when it worked, so the files are checked, not the exit code.
+- **Assets** are served by name from `web.ASSETS`, never by a path, and only asked for when a styled track is chosen. `VERSION` in `styled.js` is JASSUB's: change it with the package, so a cached worker never meets a new loader.
+- **Nothing is fetched from elsewhere:** `queryFonts` stays false, and `web/jassub-stubs.js` leaves out JASSUB's Google Fonts lookup. It also leaves out `rvfc-polyfill`, which is **GPL-3.0** and must not be bundled.
+- **Licences:** updating JASSUB means checking its and its dependencies' licences again, and updating `THIRD_PARTY.txt` (texts and source commits). It holds LGPL code (FriBidi), so the `.wasm` stays a separate file that can be replaced.
+- The browser's own full screen shows the video without the canvas, so while a track is drawn the player has its own **Full screen** button (`controlslist="nofullscreen"`). With only the video full screen (iPhone, Firefox's button) the plain track shows.
+- JASSUB draws on new video frames; a paused video has none, so `drawStyled` asks for the first drawing itself.
+
 ## What the browser can play
 
 Phase 0 found HEVC (no picture) and AC3 (no sound) fail **silently** in browsers that can't decode them. So the page always asks before playing (`web/src/playable.js`): the container with `canPlayType` (Matroska answers "maybe" and plays, while MediaSource says no), the video and the first audio track with `MediaSource.isTypeSupported` and the codec strings from `probe.py`. Never decide by trying to play, and never by a fixed list of codecs: the same HEVC file plays on a Windows computer with HEVC decoding and not on Linux Chrome. MKV is served as `video/x-matroska`, which is what was tested. Keep `tests/e2e/check.cjs`'s verdict table passing.
@@ -76,7 +87,7 @@ One SQLite connection (`check_same_thread=False`) behind an `RLock`, WAL, foreig
 
 ## The page
 
-Svelte 5, built by Vite into `videoshelf/app.js` (one IIFE, CSS injected) and inlined into `ui.html` by `web.page()`: one file, no CDN, no outside requests, works offline and in dark mode. Colours only through the `:root` tokens (harbor's `docs/design.md`). URLs are relative (`api/video/...`), so the page works at `/` standalone and at `/video` in harbor. After any change in `web/`, run `npm run build` there and commit `videoshelf/app.js` with the source; CI fails when they differ. New npm packages are exact-pinned devDependencies, build-time only.
+Svelte 5, built by Vite into `videoshelf/app.js` (one IIFE, CSS injected) and inlined into `ui.html` by `web.page()`: one file, no CDN, no outside requests, works offline and in dark mode. Colours only through the `:root` tokens (harbor's `docs/design.md`). URLs are relative (`api/video/...`), so the page works at `/` standalone and at `/video` in harbor. After any change in `web/`, run `npm run build` there and commit `videoshelf/app.js` and `videoshelf/ass/` with the source; CI fails when they differ. New npm packages are exact-pinned devDependencies, build-time only.
 
 ## Testing
 

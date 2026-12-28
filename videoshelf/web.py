@@ -42,6 +42,15 @@ STREAM_TYPES = {
     ".wmv": "video/x-ms-wmv",
 }
 
+# What the page needs to draw styled subtitles: JASSUB's worker and WebAssembly, built by web/ (see
+# ass/THIRD_PARTY.txt). Asked for only when such a track is chosen, and only by these names.
+ASSETS = {
+    "worker": ("jassub-worker.js", "text/javascript; charset=utf-8"),
+    "glue": ("jassub-wasm.js", "text/javascript; charset=utf-8"),
+    "wasm": ("jassub.wasm", "application/wasm"),
+    "font": ("default.woff2", "font/woff2"),
+}
+
 
 def page() -> bytes:
     """The page: ``ui.html`` with the built ``app.js`` inlined (one file, no other requests)."""
@@ -137,17 +146,34 @@ class VideoAPI:
                 data, ctype = got
                 return 200, {"Content-Type": ctype, "Cache-Control": "private, max-age=86400"}, data
             if action == "subs":
-                data = self.lib.subtitle(int(query.get("id", "")), str(query.get("track", "")), vis)
+                styled = query.get("styled") == "1"
+                data = self.lib.subtitle(int(query.get("id", "")), str(query.get("track", "")), vis, styled)
+                ctype = "text/plain" if styled else "text/vtt"
                 return (
                     200,
-                    {"Content-Type": "text/vtt; charset=utf-8", "Cache-Control": "private, max-age=86400"},
+                    {"Content-Type": f"{ctype}; charset=utf-8", "Cache-Control": "private, max-age=86400"},
                     data,
                 )
+            if action == "fonts":
+                return _json({"fonts": self.lib.fonts(int(query.get("id", "")), vis)})
+            if action == "font":
+                path = self.lib.font(int(query.get("id", "")), str(query.get("name", "")), vis)
+                head = {"Content-Type": "application/octet-stream", "Cache-Control": "private, max-age=86400"}
+                return 200, head, FileBody(path)
+            if action == "asset":
+                name, ctype = ASSETS[str(query.get("name", ""))]
+                head = {"Content-Type": ctype, "Cache-Control": "private, max-age=86400"}
+                return 200, head, FileBody(HERE / "ass" / name)
         except (KeyError, FileNotFoundError):
             return _json({"error": "not found"}, 404)
         except ValueError as e:
             return _json(
-                {"error": str(e) if action in ("subs", "converted") else "a number id is needed"}, 400
+                {
+                    "error": str(e)
+                    if action in ("subs", "fonts", "font", "converted")
+                    else "a number id is needed"
+                },
+                400,
             )
         return _json({"error": "not found"}, 404)
 

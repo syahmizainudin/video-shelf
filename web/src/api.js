@@ -30,6 +30,8 @@ export async function post(action, body = {}, opts = {}) {
 }
 
 export const video = (action, q = {}) => get(`api/video/${action}?${new URLSearchParams(q)}`);
+// The whole address, for a worker: a relative one would be looked up from the worker's own.
+export const url = (action, q) => new URL(`api/video/${action}?${new URLSearchParams(q)}`, document.baseURI).href;
 export const state = () => get("api/state");
 
 export function epNumber(e) {

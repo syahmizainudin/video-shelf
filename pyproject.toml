@@ -19,7 +19,7 @@ video-shelf = "videoshelf.cli:main"
 packages = ["videoshelf"]
 
 [tool.setuptools.package-data]
-videoshelf = ["ui.html", "app.js"]
+videoshelf = ["ui.html", "app.js", "ass/*"]
 
 [tool.setuptools.dynamic]
 version = { attr = "videoshelf.__version__" }

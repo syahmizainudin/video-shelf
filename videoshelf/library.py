@@ -7,7 +7,7 @@ in their file names. Numbers come from ``names.parse``; a Kodi ``.nfo`` next to 
 ``tvshow.nfo`` in the series folder, wins over the name.
 
 **Never changes the user's video files.** Library folders are only read. What the library makes
-(thumbnails, WebVTT subtitles, converted copies) goes in its own data folder, never next to a video.
+(thumbnails, subtitles, their fonts, converted copies) goes in its own data folder, never next to a video.
 
 **ffprobe** runs during a scan, for new and changed files only (a file is known by its path, size and
 modification time), outside the database lock, with a timeout. A file ffprobe can't read is skipped
@@ -20,11 +20,13 @@ back with it when found again.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import shutil
 import sqlite3
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -33,7 +35,7 @@ from cbzwebp.core import natural_key, normalize_path
 
 from . import names, nfo
 from .convert import CACHE_BYTES, Converter
-from .probe import ProbeError, container_kind, run_ffprobe, summarize
+from .probe import STYLED_SUBS, ProbeError, attachment_sizes, container_kind, run_ffprobe, summarize
 
 VIDEO_EXT = {".mp4", ".m4v", ".mkv", ".webm", ".mov", ".avi", ".ts", ".m2ts", ".wmv", ".ogv"}
 SUB_EXT = {".srt", ".vtt", ".ass", ".ssa"}
@@ -45,6 +47,10 @@ WATCHED_AT = 0.9  # an episode counts as watched past this share of its length
 CONTINUE_MAX = 20
 IMAGE_MAX = 10 * 1024 * 1024  # bytes of one poster or thumbnail served
 SUB_MAX = 5 * 1024 * 1024  # bytes of one subtitle file read
+FONT_MAX = 40 * 1024 * 1024  # bytes of one font attached to a video (the big CJK ones are 10-25 MB)
+FONTS_MAX = 200 * 1024 * 1024  # bytes of all of one video's fonts: the page loads them into memory
+FONTS_COUNT = 100
+FONT_MAGIC = (b"\x00\x01\x00\x00", b"OTTO", b"ttcf", b"true")  # TrueType, OpenType and collections
 FFMPEG_TIMEOUT = 300  # seconds for one subtitle extraction or thumbnail (a big file on a slow disk)
 FFMPEG_AT_ONCE = 2  # thumbnails and subtitles made at the same time; a season page asks for many at once
 THUMB_WIDTH = 480
@@ -524,6 +530,7 @@ class Library:
                     "forced": s["forced"],
                     "codec": s["codec"],
                     "text": True,
+                    "styled": s["codec"] in STYLED_SUBS,
                     "default": False,
                 }
             )
@@ -536,6 +543,7 @@ class Library:
                     "forced": s["forced"],
                     "codec": s["codec"],
                     "text": s["text"],
+                    "styled": s["codec"] in STYLED_SUBS,
                     "default": s["default"],
                 }
             )
@@ -815,9 +823,10 @@ class Library:
         eps = self.episodes_of(row["id"])
         return self.thumb(eps[0]["id"], visible) if eps else None
 
-    def subtitle(self, episode_id: int, track: str, visible=None) -> bytes:
-        """A text subtitle track as WebVTT (``x<n>``: a file next to the video, ``s<n>``: the n-th
-        embedded subtitle track), converted by ffmpeg and kept in the data folder."""
+    def subtitle(self, episode_id: int, track: str, visible=None, styled: bool = False) -> bytes:
+        """A text subtitle track (``x<n>``: a file next to the video, ``s<n>``: the n-th embedded
+        subtitle track), taken out by ffmpeg and kept in the data folder: as WebVTT, or with
+        ``styled`` an ASS track as it is (UTF-8), for the page to draw with its styles."""
         e = self.episode(episode_id, visible=visible)
         tracks = {t["track"]: t for t in e["subs"]}
         t = tracks.get(track)
@@ -825,16 +834,21 @@ class Library:
             raise KeyError(track)
         if not t["text"]:
             raise ValueError("this subtitle track is pictures, not text: it needs converting (not built yet)")
+        if styled and not t["styled"]:
+            raise ValueError("this subtitle track has no styles")
+        form = ["-c", "copy", "-f", "ass"] if styled else ["-f", "webvtt"]
         rows = self._q("SELECT mtime, sidecars FROM episodes WHERE id = ?", (e["id"],))
         video = Path(e["path"])
-        out = self.data_dir / "subs" / f"{e['id']}-{track}-{int(rows[0]['mtime'])}.vtt"
+        out = (
+            self.data_dir / "subs" / f"{e['id']}-{track}-{int(rows[0]['mtime'])}.{'ass' if styled else 'vtt'}"
+        )
         if out.is_file():
             return out.read_bytes()
         if track.startswith("x"):
             src = video.parent / json.loads(rows[0]["sidecars"])[int(track[1:])]["file"]
             if not _inside(src, video.parent) or src.stat().st_size > SUB_MAX:
                 raise ValueError("subtitle file too big or outside the folder")
-            cmd = [self.ffmpeg, "-v", "error", "-i", str(src), "-f", "webvtt", "-"]
+            cmd = [self.ffmpeg, "-v", "error", "-i", str(src), *form, "-"]
         else:
             cmd = [
                 self.ffmpeg,
@@ -844,8 +858,7 @@ class Library:
                 str(video),
                 "-map",
                 f"0:s:{int(track[1:])}",
-                "-f",
-                "webvtt",
+                *form,
                 "-",
             ]
         with self._making_one(out), self._ffmpeg_slots:
@@ -861,8 +874,78 @@ class Library:
         os.replace(tmp, out)
         return done.stdout
 
+    def fonts(self, episode_id: int, visible=None) -> list[str]:
+        """The fonts attached to an episode's video, by content hash. They are taken out once and kept
+        in the data folder one file per different font: a season's episodes usually carry the same ones."""
+        e = self.episode(episode_id, visible=visible)
+        rows = self._q("SELECT mtime FROM episodes WHERE id = ?", (e["id"],))
+        folder = self.data_dir / "fonts"
+        listing = folder / f"{e['id']}-{int(rows[0]['mtime'])}.json"
+        got = self._listed_fonts(listing)
+        if got is not None:
+            return got
+        with self._making_one(listing), self._ffmpeg_slots:
+            got = self._listed_fonts(listing)
+            if got is None:
+                got = self._take_fonts(Path(e["path"]), folder)
+                tmp = listing.with_suffix(f".{threading.get_ident()}.tmp")
+                tmp.write_text(json.dumps(got))
+                os.replace(tmp, listing)
+        return got
+
+    @staticmethod
+    def _listed_fonts(listing: Path) -> list[str] | None:
+        """What was taken out before, or None when it has to be done (again)."""
+        try:
+            names = json.loads(listing.read_text())
+        except (OSError, ValueError):
+            return None
+        return names if all((listing.parent / f"{n}.font").is_file() for n in names) else None
+
+    def _take_fonts(self, video: Path, folder: Path) -> list[str]:
+        """Attachments are somebody else's files: their names are never used, and only what starts
+        like a font, within the limits, is kept."""
+        folder.mkdir(parents=True, exist_ok=True)
+        try:
+            sizes = attachment_sizes(video, self.ffprobe)
+        except ProbeError as ex:
+            raise ValueError("could not read the fonts in this file") from ex
+        want, total = [], 0
+        for i, size in enumerate(sizes):
+            if 0 < size <= FONT_MAX and total + size <= FONTS_MAX and len(want) < FONTS_COUNT:
+                want.append(i)
+                total += size
+        if not want:
+            return []
+        out: list[str] = []
+        with tempfile.TemporaryDirectory(dir=folder, prefix=".taking-") as tmp:
+            cmd = [self.ffmpeg, "-v", "error", "-y"]
+            for i in want:
+                cmd += [f"-dump_attachment:t:{i}", str(Path(tmp) / str(i))]
+            try:
+                # No output file is asked for, so ffmpeg ends with an error even when it wrote them all.
+                subprocess.run([*cmd, "-i", str(video)], capture_output=True, timeout=FFMPEG_TIMEOUT)
+            except (OSError, subprocess.SubprocessError) as ex:
+                raise ValueError("could not take the fonts out of this file") from ex
+            files = [Path(tmp) / str(i) for i in want]
+            if not any(f.is_file() for f in files):
+                raise ValueError("could not take the fonts out of this file")
+            for f in files:
+                data = f.read_bytes() if f.is_file() else b""
+                name = hashlib.sha256(data).hexdigest()
+                if data.startswith(FONT_MAGIC) and name not in out:
+                    os.replace(f, folder / f"{name}.font")
+                    out.append(name)
+        return out
+
+    def font(self, episode_id: int, name: str, visible=None) -> Path:
+        """One of ``fonts()``: only a font the episode's own video carries is found."""
+        if name not in self.fonts(episode_id, visible):
+            raise KeyError(name)
+        return self.data_dir / "fonts" / f"{name}.font"
+
     def clear_cache(self) -> None:
-        """Remove what the library made (thumbnails, subtitles, converted copies). Never touches a
+        """Remove what the library made (thumbnails, subtitles, fonts, converted copies). Never touches a
         library folder."""
-        for sub in ("thumbs", "subs", "converted"):
+        for sub in ("thumbs", "subs", "fonts", "converted"):
             shutil.rmtree(self.data_dir / sub, ignore_errors=True)

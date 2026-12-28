@@ -71,10 +71,30 @@ class ApiTests(ApiBase):
         self.assertEqual(self.get("stream", id=999)[0], 404)
         self.assertEqual(self.get("stream", path="/etc/passwd")[0], 400)
 
+    def test_assets_only_by_their_names(self):
+        types = {"worker": "text/javascript", "glue": "text/javascript", "wasm": "application/wasm"}
+        for name, ctype in {**types, "font": "font/woff2"}.items():
+            status, headers, body = self.get("asset", name=name, v="1")
+            self.assertEqual((status, headers["Content-Type"].split(";")[0]), (200, ctype))
+            self.assertTrue(body.path.is_file())
+        for name in ("THIRD_PARTY.txt", "../web.py", ""):
+            self.assertEqual(self.get("asset", name=name)[0], 404)
+
     def test_without_watch_nothing(self):
         self.perms = set()
-        for action in ("series", "show", "episode", "stream", "thumb", "poster", "subs"):
-            self.assertEqual(self.get(action, id=self.eid)[0], 403, action)
+        for action in (
+            "series",
+            "show",
+            "episode",
+            "stream",
+            "thumb",
+            "poster",
+            "subs",
+            "fonts",
+            "font",
+            "asset",
+        ):
+            self.assertEqual(self.get(action, id=self.eid, name="wasm")[0], 403, action)
         self.assertEqual(self.api.post("progress", {"id": self.eid, "position": 5})[0], 403)
         self.assertEqual(self.api.state()["video_can"], {"watch": False, "manage": False, "guest": False})
 
@@ -86,7 +106,7 @@ class ApiTests(ApiBase):
     def test_hidden_folders_are_not_found(self):
         self.vis = set()
         self.assertEqual(self.get("series")[2]["series"], [])
-        for action in ("show", "episode", "stream", "thumb", "poster", "subs"):
+        for action in ("show", "episode", "stream", "thumb", "poster", "subs", "fonts", "font"):
             self.assertEqual(self.get(action, id=self.eid if action != "show" else self.sid)[0], 404, action)
         self.assertEqual(self.api.post("progress", {"id": self.eid, "position": 5})[0], 404)
         self.assertEqual(self.api.post("favourite", {"id": self.sid})[0], 404)

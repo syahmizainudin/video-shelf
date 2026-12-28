@@ -1,12 +1,13 @@
 <script>
   // The player: asks the browser first (playable.js), resumes where you stopped, reports progress every
-  // 10 seconds, on pause and as the page closes, offers subtitles as WebVTT, and the next episode at the end.
+  // 10 seconds, on pause and as the page closes, offers subtitles (styled ones drawn by styled.js, the rest as WebVTT), and the next episode at the end.
   // A file this browser can't play as it is waits here for the server's converted copy; asking for it
   // again and again is also what keeps the server working on it, and what keeps the copy while it plays.
   // While an episode plays, the next one is converted if it needs it.
   import { onMount } from "svelte";
   import { video, post, epNumber, clock } from "./api.js";
   import { playable } from "./playable.js";
+  import { canStyle, drawStyled } from "./styled.js";
 
   let { id } = $props();
   let ep = $state(null);
@@ -122,10 +123,63 @@
     }
   }
 
+  // A styled track is drawn over the video. The browser's own full screen shows the video element alone,
+  // without the drawing: while a track is drawn, our button makes the box around both full screen instead.
+  // Where only the video can be (iPhone, or Firefox's own button), the plain text shows meanwhile.
+  const styled = $derived(canStyle() ? textSubs.find((t) => t.track === subChoice && t.styled)?.track : undefined);
+  let drawing = $state("starting"); // starting, on or failed
+  let videoAlone = $state(false);
+  let screen = $state();
+  const ownFull = $derived(Boolean(styled) && drawing !== "failed" && document.fullscreenEnabled);
+
+  $effect(() => {
+    if (!el || !styled) return;
+    let left = false;
+    let stop = () => {};
+    drawing = "starting";
+    drawStyled(el, ep.id, styled, () => left)
+      .then((remove) => {
+        if (left) return remove();
+        stop = remove;
+        drawing = "on";
+      })
+      .catch((e) => {
+        if (left) return;
+        console.warn("styled subtitles:", e);
+        drawing = "failed";
+      });
+    return () => {
+      left = true;
+      stop();
+    };
+  });
+
+  $effect(() => {
+    if (!el) return;
+    const video = el;
+    const look = () => (videoAlone = document.fullscreenElement === video);
+    const alone = () => (videoAlone = true);
+    const back = () => (videoAlone = false);
+    document.addEventListener("fullscreenchange", look);
+    video.addEventListener("webkitbeginfullscreen", alone);
+    video.addEventListener("webkitendfullscreen", back);
+    return () => {
+      back();
+      document.removeEventListener("fullscreenchange", look);
+      video.removeEventListener("webkitbeginfullscreen", alone);
+      video.removeEventListener("webkitendfullscreen", back);
+    };
+  });
+
+  function toggleFull() {
+    if (document.fullscreenElement) document.exitFullscreen();
+    else screen.requestFullscreen().catch((e) => (saveNote = `Full screen didn't open: ${e.message}`));
+  }
+
   // Subtitle choice → which <track> shows. Tracks are added by the markup below.
   $effect(() => {
     if (!el) return;
-    const choice = subChoice;
+    const choice = !styled || drawing === "failed" || videoAlone ? subChoice : "off";
     for (const t of el.textTracks) t.mode = t.id === choice ? "showing" : "disabled";
   });
 
@@ -236,10 +290,13 @@
       </div>
     {:else}
       <!-- svelte-ignore a11y_media_has_caption -->
+      <div class="screen" bind:this={screen}>
       <video
         bind:this={el}
         src={converted || `api/video/stream?id=${ep.id}`}
         controls
+        controlslist={ownFull ? "nofullscreen" : undefined}
+        ondblclick={() => ownFull && toggleFull()}
         playsinline
         preload="metadata"
         onloadedmetadata={onLoaded}
@@ -254,6 +311,8 @@
                  src={`api/video/subs?id=${ep.id}&track=${t.track}`} />
         {/each}
       </video>
+      {#if ownFull}<button class="full small" onclick={toggleFull}>Full screen</button>{/if}
+      </div>
       <div class="bar">
         <label>
           Subtitles
@@ -264,6 +323,8 @@
             {/each}
           </select>
         </label>
+        {#if styled && drawing === "starting"}<span class="note">Loading subtitles…</span>{/if}
+        {#if styled && drawing === "failed"}<span class="note">Their styles couldn't be drawn; showing plain text.</span>{/if}
         {#if pictureSubs.length}<span class="note">{pictureSubs.length} picture subtitle track(s) can't be shown.</span>{/if}
         {#if resumedFrom}
           <span class="note">Resumed at {clock(resumedFrom)}.</span>
@@ -291,6 +352,11 @@
   .top a, .bar a { color: #cfd8ff; }
   .t { font-weight: 600; }
   video { width: 100%; max-height: calc(100vh - 110px); background: #000; display: block; }
+  .screen { position: relative; }
+  .screen:fullscreen video { height: 100%; max-height: none; }
+  .full { position: absolute; top: 10px; right: 10px; opacity: 0; transition: opacity 0.15s; }
+  .screen:hover .full, .full:focus-visible { opacity: 1; }
+  @media (hover: none) { .full { opacity: 0.8; } }
   .bar select { margin-left: 6px; }
   .note { color: #b8c0cc; }
   .grow { flex: 1; }
