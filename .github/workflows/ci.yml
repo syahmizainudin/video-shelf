@@ -104,3 +104,8 @@ jobs:
             | python -c "import json,sys; d=json.load(sys.stdin); assert d['series'][0]['episodes'] == 1, d"
           test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Range: bytes=0-99' 'http://127.0.0.1:8903/api/video/stream?id=1')" = 206
           kill %1
+      - uses: actions/upload-artifact@v5
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
