@@ -69,7 +69,7 @@ Off by default. `video-shelf ui --lookup anilist` (anime; no key), `tmdb` (every
 - **Limits:** requests are spaced (AniList allows 30 a minute at the moment, so a big library takes a while), and a service that says wait is left alone for that long. A series is asked about again after 30 days. Details not refreshed for 180 days are dropped, as TMDB's terms want.
 - Both services are for non-commercial use; read [AniList's](https://docs.anilist.co/guide/terms-of-use) and [TMDB's](https://www.themoviedb.org/api-terms-of-use) terms.
 
-This product uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.
+This product uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB. `videoshelf/tmdb.svg` is TMDB's own logo, their trademark, unchanged and used only to say where details come from.
 
 ## Security
 

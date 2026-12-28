@@ -1,6 +1,6 @@
 <script>
   // The page: the series grid (#/), a series (#/series/<id>) and the player (#/play/<id>).
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { state as getState } from "./api.js";
   import Home from "./Home.svelte";
   import Series from "./Series.svelte";
@@ -14,6 +14,18 @@
   let error = $state("");
   let folders = $state();
   let homeKey = $state(0); // bumped when the folders dialog closes, so the grid reloads
+
+  // While series are being looked up: keep the count moving, and show what was found when it's done.
+  $effect(() => {
+    if (!lookup?.running || route.view !== "home") return;
+    const t = setTimeout(async () => {
+      const s = await getState().catch(() => null);
+      if (!s) return;
+      lookup = s.video_lookup || null;
+      if (!lookup?.running) untrack(() => homeKey++);
+    }, 3000);
+    return () => clearTimeout(t);
+  });
 
   function parse(hash) {
     const m = hash.match(/^#\/(series|play)\/(\d+)/);

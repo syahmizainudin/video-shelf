@@ -126,7 +126,7 @@ class LookupTests(Base):
             self.assertEqual("Authorization" in r["headers"], r["path"].startswith("/3/"))
         sent = [json.loads(r["body"]) for r in self.web.requests if r["body"]]
         self.assertEqual(
-            [b["variables"] for b in sent], [{"search": "Some Show"}, {"id": 1}, {"search": "Secret Place"}]
+            [b["variables"] for b in sent], [{"search": "Some Show"}, {"search": "Secret Place"}]
         )
 
     def test_local_details_and_poster_win(self):
@@ -245,6 +245,21 @@ class LookupTests(Base):
             self.lib._db.execute("DELETE FROM lookups")
         during(lambda: self.lib.lookup.pick(sid, "tmdb", "8"))
         self.assertEqual(self.one()["original"], "Other")
+
+    def test_a_service_turned_off_is_never_asked(self):
+        self.web.tv = [tv(7, "Show", 2015)]
+        self.add("Show/S01E01.mkv")
+        sid = self.one()["id"]
+        self.lib.lookup.pick(sid, "tmdb", "7")
+        self.lib.close()
+        self.lib = self.open("anilist")
+        self.web.requests.clear()
+        self.lib.lookup.refresh(sid)
+        for ask in (lambda s: s.search("tmdb", "x"), lambda s: s.picture("tmdb", self.web.base + "/pic/a")):
+            with self.assertRaisesRegex(LookupFailed, "TMDB is turned off"):
+                ask(self.lib.lookup.services)
+        self.assertEqual(self.web.requests, [])
+        self.assertEqual((self.one()["plot"], self.one()["lookup"]["picked"]), ("All about Show.", True))
 
     def test_a_failed_pick_keeps_the_old_match(self):
         self.web.tv = [tv(7, "Show", 2015)]

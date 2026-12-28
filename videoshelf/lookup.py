@@ -245,14 +245,14 @@ def _some(make, items) -> list[dict]:
 
 # ---------------------------------------------------------------- the services
 class Services:
-    """Talks to AniList and TMDB, one request at a time and spaced out."""
+    """Talks to AniList and TMDB, spaced out, and only to those in ``on``."""
 
-    def __init__(self, tmdb_key: str = ""):
+    def __init__(self, tmdb_key: str = "", on: tuple = ()):
         if re.fullmatch(r"[0-9a-fA-F]{32}", tmdb_key):
             raise ValueError("that is TMDB's API key; the lookup needs its longer API Read Access Token")
         if tmdb_key and not re.fullmatch(r"[\x21-\x7e]+", tmdb_key):
             raise ValueError("the TMDB token has a space or a character that can't be sent")
-        self._key = tmdb_key
+        self._key, self.on = tmdb_key, on
         self.closed = threading.Event()
         self._lock = threading.Lock()
         self._next = {"anilist": 0.0, "tmdb": 0.0}
@@ -269,7 +269,10 @@ class Services:
         return Paused(provider, seconds, why)
 
     def _turn(self, provider: str) -> None:
-        """Waits for this request's turn."""
+        """Waits for this request's turn. Every request passes here, so a service that is off is never
+        asked, whatever an old match says."""
+        if provider not in self.on:
+            raise LookupFailed(f"{LABELS.get(provider, provider)} is turned off")
         with self._lock:
             now = time.monotonic()
             until, why = self._paused.get(provider, (0.0, ""))
@@ -393,8 +396,8 @@ class Lookup:
         if mode not in CHOICES:
             raise ValueError(f"lookup must be one of {', '.join(CHOICES)}")
         self.lib = library
-        self.services = Services(tmdb_key)
         self.on = tuple(p for p in CHOICES[mode] if p != "tmdb" or tmdb_key)
+        self.services = Services(tmdb_key, self.on)
         self.folder = library.data_dir / "lookup"
         self.status = {"running": False, "left": 0}
         self._wake = threading.Event()
@@ -536,10 +539,12 @@ class Lookup:
             if ref is None and row and row["status"] in ("matched", "error") and row["ref"]:
                 ref = (row["provider"], row["ref"]) if row["provider"] in self.on else None
             if ref is None:
-                state, ref = self._search(sid, s["title"], s["year"])
-                if ref is None:
+                state, cand = self._search(sid, s["title"], s["year"])
+                if cand is None:
                     self._mark(sid, state, "")
-                    return
+                else:
+                    self._keep(sid, cand["provider"], cand["ref"], found=cand)
+                return
             self._keep(sid, *ref)
         except LookupFailed as e:
             self._mark(sid, "error", str(e))
@@ -556,23 +561,27 @@ class Lookup:
                         return "tmdb", found
         return None
 
-    def _search(self, sid: int, title: str, year) -> tuple[str, tuple[str, str] | None]:
+    def _search(self, sid: int, title: str, year) -> tuple[str, dict | None]:
         """A service that can't answer now ends this (``Paused``), so the first choice stays first."""
         for p in self.order(sid):
             unsure = False
             for q, y in queries(title, year):
                 verdict, cand = choose(q, y, self.services.search(p, q))
                 if cand:
-                    return "matched", (p, cand["ref"])
+                    return "matched", cand
                 unsure = unsure or verdict == "unsure"
             if unsure:  # a near miss is for a manager, not for the other service
                 return "unsure", None
         return "none", None
 
-    def _keep(self, sid: int, provider: str, ref: str, picked: bool = False, chosen: bool = False) -> None:
-        """Fetch a series' details and store them. ``chosen``: a manager is picking it right now."""
+    def _keep(self, sid: int, provider: str, ref: str, picked=False, chosen=False, found=None) -> None:
+        """Fetch a series' details and store them. ``chosen``: a manager is picking it right now.
+        ``found``: what the search said, which for AniList is everything (its limit is low)."""
         seasons, longest = self._seasons(sid)
-        data, eps = self.services.details(provider, ref, seasons, longest)
+        if found and provider == "anilist":
+            data, eps = found, {}
+        else:
+            data, eps = self.services.details(provider, ref, seasons, longest)
         blob, soon = None, 0
         if data["picture"]:
             try:
