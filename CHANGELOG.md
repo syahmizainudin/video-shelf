@@ -2,7 +2,7 @@
 
 Each release has a `## <version>` section. The release pipeline publishes that section as the GitHub release notes, and refuses to release a version without one.
 
-## Unreleased
+## 0.5.0
 
 - **Picture subtitles (PGS, from Blu-rays) can be shown.** The page draws them over the video in their own place and colours, fades included; nothing is converted. The first time a track is chosen, ffmpeg reads through the whole video to copy it out, which takes a while for a big file on a slow disk. The copies are kept in the data folder, at most 1 GB of them.
 - When no text track fits, a picture track marked as forced or default is now picked by itself.
