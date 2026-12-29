@@ -14,6 +14,7 @@ import subprocess
 
 PROBE_TIMEOUT = 60  # seconds for one ffprobe run (a file on a slow disk)
 STYLED_SUBS = {"ass", "ssa"}  # text with fonts, colours and positions, drawn by JASSUB in the page
+PICTURE_SUBS = {"hdmv_pgs_subtitle"}  # pictures (Blu-ray), drawn by the page; DVD ones can't be shown
 TEXT_SUBS = {"subrip", "srt", "ass", "ssa", "webvtt", "mov_text", "text"}
 
 # ffprobe's H.264 profile name → profile_idc and constraint byte, as hex for avc1.PPCCLL.

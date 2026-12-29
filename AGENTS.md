@@ -56,6 +56,15 @@ Removing a folder, or a file going missing, marks it `missing` and keeps its pro
 - An error shown to the page must not hold a server path.
 - Tests use a stand-in ffmpeg that waits to be told (`ConvertBase`).
 
+## Picture subtitles (`web/src/pgs.js`, `web/src/pictures.js`)
+
+- A PGS track is copied out as it is (`Library.pictures`, `subs?picture=1`), read by `pgs.js` (no browser parts, tested in Node) and drawn by `pictures.js` on a canvas over the video. There is no text to fall back on.
+- **Our own reader, not a package.** libpgs 0.9.0 was tried on 2026-12-29: it uses the first palette of a set instead of the newest, so a subtitle that fades in never shows, and it skips the first subtitle when playback starts inside it. Keep the tests for both.
+- A set that isn't "normal" starts afresh; a normal one uses the pictures and colours sent since then. A broken file gives what came before the break and never throws; sizes are capped (`MAX_SIDE`).
+- The canvas is fitted into the player's box (`object-fit: contain`): in place for a video of the same shape, and still inside the box for one cut wider.
+- The copies are 20-60 MB for a film, so they are capped together (`PICTURES_KEPT`) and served from disk, never read into memory.
+- ffmpeg can't write PGS: `tests/pgs.py` makes the files. Mux them with `-copyts`, or the first subtitle moves to 0 s.
+
 ## Styled subtitles (`web/src/styled.js`, `videoshelf/ass/`)
 
 - An ASS track is drawn by JASSUB (libass as WebAssembly) on a canvas over the video, from `subs?styled=1` and the video's own fonts. Every other text track, and any ASS track that can't be drawn, is a WebVTT `<track>`. Keep that fallback.

@@ -1,4 +1,5 @@
 import os
+import subprocess
 import tempfile
 import threading
 import time
@@ -6,6 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import pgs
 from helpers import HAVE_FFMPEG, JPEG, CountingProbe, fake_probe, make_clip, video
 
 from videoshelf import library
@@ -323,6 +325,44 @@ class RealFfmpegTests(unittest.TestCase):
         self.assertIn(b"Hello", vtt)
         with self.assertRaises(KeyError):
             self.lib.subtitle(self.ep["id"], "s9")
+
+    def test_picture_tracks_are_copied_out_once(self):
+        sup = Path(self.tmp.name) / "s.sup"
+        sup.write_bytes(pgs.KINDS["plain"]())
+        for n in (1, 2):
+            path = self.root / "Pictures" / f"Pictures.S01E0{n}.mkv"
+            make_clip(path, seconds=n)
+            both = path.with_name("both.mkv")
+            cmd = ["ffmpeg", "-v", "error", "-copyts", "-i", str(path), "-i", str(sup), "-map", "0"]
+            subprocess.run([*cmd, "-map", "1", "-c", "copy", str(both)], check=True)
+            both.replace(path)
+        self.lib.scan()
+        show = next(s for s in self.lib.series_list() if s["title"] == "Pictures")
+        one, two = (e["id"] for e in self.lib.episodes_of(show["id"]))
+        tracks = self.lib.episode(one)["subs"]
+        self.assertEqual([(t["text"], t["picture"]) for t in tracks], [(True, False), (False, True)])
+        out = self.lib.pictures(one, "s1")
+        data = out.read_bytes()
+        self.assertEqual(data[:2], b"PG")
+        # still at 1 second (ffmpeg counts from the first sound sample, 23 ms before the picture)
+        self.assertAlmostEqual(int.from_bytes(data[2:6], "big") / 90000, 1, delta=0.05)
+        self.assertEqual(len(data), sup.stat().st_size)
+        with mock.patch.object(library.subprocess, "run", side_effect=AssertionError("made again")):
+            self.assertEqual(self.lib.pictures(one, "s1"), out)
+        for track, error in (("s0", ValueError), ("s9", KeyError)):
+            with self.assertRaises(error):
+                self.lib.pictures(one, track)
+        with self.assertRaises(ValueError):
+            self.lib.subtitle(one, "s1")
+        with self.assertRaises(KeyError):
+            self.lib.pictures(one, "s1", visible=set())
+        os.utime(out, (1, 1))
+        with mock.patch.object(library, "PICTURES_KEPT", sup.stat().st_size + 10):
+            kept = self.lib.pictures(two, "s1")  # room for one: the one unused for longest goes
+        self.assertEqual(sorted((self.lib.data_dir / "subs").glob("*.sup")), [kept])
+        with mock.patch.object(self.lib, "ffmpeg", "/bin/false"), self.assertRaises(ValueError):
+            self.lib.pictures(one, "s1")
+        self.assertEqual([p for p in (self.lib.data_dir / "subs").iterdir() if p.suffix == ".tmp"], [])
 
     def test_styled_track_and_attached_fonts(self):
         tmp = Path(self.tmp.name)

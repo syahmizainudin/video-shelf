@@ -77,6 +77,8 @@ class ApiTests(ApiBase):
             status, headers, body = self.get("asset", name=name, v="1")
             self.assertEqual((status, headers["Content-Type"].split(";")[0]), (200, ctype))
             self.assertTrue(body.path.is_file())
+        self.assertEqual(self.get("subs", id=self.eid, track="s0", picture="1")[0], 400)  # that one is text
+        self.assertEqual(self.get("subs", id=self.eid, track="s99", picture="1")[0], 404)
         for name in ("THIRD_PARTY.txt", "../web.py", ""):
             self.assertEqual(self.get("asset", name=name)[0], 404)
 

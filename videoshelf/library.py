@@ -36,7 +36,15 @@ from cbzwebp.core import natural_key, normalize_path
 from . import names, nfo
 from .convert import CACHE_BYTES, Converter
 from .lookup import Lookup
-from .probe import STYLED_SUBS, ProbeError, attachment_sizes, container_kind, run_ffprobe, summarize
+from .probe import (
+    PICTURE_SUBS,
+    STYLED_SUBS,
+    ProbeError,
+    attachment_sizes,
+    container_kind,
+    run_ffprobe,
+    summarize,
+)
 
 VIDEO_EXT = {".mp4", ".m4v", ".mkv", ".webm", ".mov", ".avi", ".ts", ".m2ts", ".wmv", ".ogv"}
 SUB_EXT = {".srt", ".vtt", ".ass", ".ssa"}
@@ -52,6 +60,8 @@ FONT_MAX = 40 * 1024 * 1024  # bytes of one font attached to a video (the big CJ
 FONTS_MAX = 100 * 1024 * 1024  # bytes of all of one video's fonts: the page loads them into memory
 FONTS_COUNT = 100
 FONT_MAGIC = (b"\x00\x01\x00\x00", b"OTTO", b"ttcf", b"true")  # TrueType, OpenType and collections
+PICTURES_MAX = 200 * 1024 * 1024  # bytes of one picture subtitle track (a film's is 20-60 MB)
+PICTURES_KEPT = 1024 * 1024 * 1024  # bytes of all of them in the data folder; the longest unused go first
 FFMPEG_TIMEOUT = 300  # seconds for one subtitle extraction or thumbnail (a big file on a slow disk)
 FFMPEG_AT_ONCE = 2  # thumbnails and subtitles made at the same time; a season page asks for many at once
 THUMB_WIDTH = 480
@@ -580,6 +590,7 @@ class Library:
                     "codec": s["codec"],
                     "text": True,
                     "styled": s["codec"] in STYLED_SUBS,
+                    "picture": False,
                     "default": False,
                 }
             )
@@ -593,6 +604,7 @@ class Library:
                     "codec": s["codec"],
                     "text": s["text"],
                     "styled": s["codec"] in STYLED_SUBS,
+                    "picture": s["codec"] in PICTURE_SUBS,
                     "default": s["default"],
                 }
             )
@@ -893,7 +905,7 @@ class Library:
         if t is None:
             raise KeyError(track)
         if not t["text"]:
-            raise ValueError("this subtitle track is pictures, not text: it needs converting (not built yet)")
+            raise ValueError("this subtitle track is pictures, not text")
         if styled and not t["styled"]:
             raise ValueError("this subtitle track has no styles")
         form = ["-c", "copy", "-f", "ass"] if styled else ["-f", "webvtt"]
@@ -933,6 +945,47 @@ class Library:
         tmp.write_bytes(done.stdout)
         os.replace(tmp, out)
         return done.stdout
+
+    def pictures(self, episode_id: int, track: str, visible=None) -> Path:
+        """A picture (PGS) subtitle track, copied out of the video as it is, for the page to draw."""
+        e = self.episode(episode_id, visible=visible)
+        t = next((t for t in e["subs"] if t["track"] == track), None)
+        if t is None:
+            raise KeyError(track)
+        if not t["picture"]:
+            raise ValueError("this subtitle track isn't pictures the page can draw")
+        mtime = self._q("SELECT mtime FROM episodes WHERE id = ?", (e["id"],))[0]["mtime"]
+        out = self.data_dir / "subs" / f"{e['id']}-{track}-{int(mtime)}.sup"
+        with self._making_one(out):
+            if not out.is_file():
+                out.parent.mkdir(parents=True, exist_ok=True)
+                tmp = out.with_suffix(f".{threading.get_ident()}.tmp")
+                cmd = [self.ffmpeg, "-v", "error", "-y", "-i", e["path"], "-map", f"0:s:{int(track[1:])}"]
+                cmd += ["-c", "copy", "-fs", str(PICTURES_MAX), "-f", "sup", str(tmp)]
+                try:
+                    with self._ffmpeg_slots:
+                        subprocess.run(cmd, capture_output=True, timeout=FFMPEG_TIMEOUT, check=True)
+                    os.replace(tmp, out)
+                except (OSError, subprocess.SubprocessError) as ex:
+                    raise ValueError("could not take the subtitles out of this file") from ex
+                finally:
+                    tmp.unlink(missing_ok=True)
+                self._drop_pictures(out)
+            os.utime(out)  # used now
+        return out
+
+    @staticmethod
+    def _drop_pictures(keep: Path) -> None:
+        """Remove the picture tracks unused for longest, until the rest fit in ``PICTURES_KEPT``."""
+        files = []
+        for f in keep.parent.glob("*.sup"):
+            with contextlib.suppress(OSError):
+                files.append((f == keep, f.stat().st_mtime, f.stat().st_size, f))
+        total = 0
+        for _, _, size, f in sorted(files, reverse=True):  # the new one first, then the latest used
+            total += size
+            if total > PICTURES_KEPT and f != keep:
+                f.unlink(missing_ok=True)
 
     def fonts(self, episode_id: int, visible=None) -> list[str]:
         """The fonts attached to an episode's video, by content hash. They are taken out once and kept

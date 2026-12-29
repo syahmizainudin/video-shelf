@@ -159,6 +159,10 @@ class VideoAPI:
                     return _json({"error": "no picture"}, 404)
                 data, ctype = got
                 return 200, {"Content-Type": ctype, "Cache-Control": "private, max-age=86400"}, data
+            if action == "subs" and query.get("picture") == "1":
+                path = self.lib.pictures(int(query.get("id", "")), str(query.get("track", "")), vis)
+                head = {"Content-Type": "application/octet-stream", "Cache-Control": "private, max-age=86400"}
+                return 200, head, FileBody(path)
             if action == "subs":
                 styled = query.get("styled") == "1"
                 data = self.lib.subtitle(int(query.get("id", "")), str(query.get("track", "")), vis, styled)

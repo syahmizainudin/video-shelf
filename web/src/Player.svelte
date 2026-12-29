@@ -1,12 +1,14 @@
 <script>
   // The player: asks the browser first (playable.js), resumes where you stopped, reports progress every
-  // 10 seconds, on pause and as the page closes, offers subtitles (styled ones drawn by styled.js, the rest as WebVTT), and the next episode at the end.
+  // 10 seconds, on pause and as the page closes, offers subtitles (styled ones drawn by
+  // styled.js, picture ones by pictures.js, the rest as WebVTT), and the next episode at the end.
   // A file this browser can't play as it is waits here for the server's converted copy; asking for it
   // again and again is also what keeps the server working on it, and what keeps the copy while it plays.
   // While an episode plays, the next one is converted if it needs it.
   import { onMount } from "svelte";
   import { video, post, epNumber, clock } from "./api.js";
   import { playable } from "./playable.js";
+  import { drawPictures } from "./pictures.js";
   import { canStyle, drawStyled } from "./styled.js";
 
   let { id } = $props();
@@ -29,7 +31,8 @@
 
   const SUBLANG = "videoshelf.sublang";
   const textSubs = $derived(ep ? ep.subs.filter((t) => t.text) : []);
-  const pictureSubs = $derived(ep ? ep.subs.filter((t) => !t.text) : []);
+  const subs = $derived(ep ? [...textSubs, ...ep.subs.filter((t) => t.picture)] : []); // text first: it's picked first
+  const unshown = $derived(ep ? ep.subs.length - subs.length : 0);
   let subChoice = $state("off");
 
   onMount(() => {
@@ -41,8 +44,8 @@
         if (verdict.kind === "convert") askCopy();
         const want = localStorage.getItem(SUBLANG);
         const pick =
-          textSubs.find((t) => want && want !== "off" && t.lang === want) ||
-          (want === "off" ? null : textSubs.find((t) => t.forced) || textSubs.find((t) => t.default));
+          subs.find((t) => want && want !== "off" && t.lang === want) ||
+          (want === "off" ? null : subs.find((t) => t.forced) || subs.find((t) => t.default));
         subChoice = pick ? pick.track : "off";
         document.title = `${e.series_title} · ${epNumber(e)}`;
       })
@@ -123,21 +126,23 @@
     }
   }
 
-  // A styled track is drawn over the video. The browser's own full screen shows the video element alone,
+  // A styled or picture track is drawn over the video. The browser's own full screen shows the video element alone,
   // without the drawing: while a track is drawn, our button makes the box around both full screen instead.
-  // Where only the video can be (iPhone, or Firefox's own button), the plain text shows meanwhile.
-  const styled = $derived(canStyle() ? textSubs.find((t) => t.track === subChoice && t.styled)?.track : undefined);
+  // Where only the video can be (iPhone, or Firefox's own button), the plain text shows meanwhile (pictures have none).
+  const chosen = $derived(subs.find((t) => t.track === subChoice));
+  const pictured = $derived(Boolean(chosen?.picture));
+  const drawn = $derived(pictured || (chosen?.styled && canStyle()) ? subChoice : undefined);
   let drawing = $state("starting"); // starting, on or failed
   let videoAlone = $state(false);
   let screen = $state();
-  const ownFull = $derived(Boolean(styled) && drawing !== "failed" && document.fullscreenEnabled);
+  const ownFull = $derived(Boolean(drawn) && drawing !== "failed" && document.fullscreenEnabled);
 
   $effect(() => {
-    if (!el || !styled) return;
+    if (!el || !drawn) return;
     let left = false;
     let stop = () => {};
     drawing = "starting";
-    drawStyled(el, ep.id, styled, () => left, () => (drawing = "failed"))
+    (pictured ? drawPictures(el, ep.id, drawn, () => left) : drawStyled(el, ep.id, drawn, () => left, () => (drawing = "failed")))
       .then((remove) => {
         if (left) return remove();
         stop = remove;
@@ -145,7 +150,7 @@
       })
       .catch((e) => {
         if (left) return;
-        console.warn("styled subtitles:", e);
+        console.warn("subtitles:", e);
         drawing = "failed";
       });
     return () => {
@@ -179,13 +184,13 @@
   // Subtitle choice → which <track> shows. Tracks are added by the markup below.
   $effect(() => {
     if (!el) return;
-    const choice = !styled || drawing === "failed" || videoAlone ? subChoice : "off";
+    const choice = !drawn || drawing === "failed" || videoAlone ? subChoice : "off";
     for (const t of el.textTracks) t.mode = t.id === choice ? "showing" : "disabled";
   });
 
   function chooseSubs(track) {
     subChoice = track;
-    const t = textSubs.find((x) => x.track === track);
+    const t = subs.find((x) => x.track === track);
     localStorage.setItem(SUBLANG, t ? t.lang || t.track : "off");
   }
 
@@ -318,14 +323,14 @@
           Subtitles
           <select value={subChoice} onchange={(e) => chooseSubs(e.currentTarget.value)}>
             <option value="off">Off</option>
-            {#each textSubs as t (t.track)}
-              <option value={t.track}>{[t.lang, t.title, t.forced ? "forced" : ""].filter(Boolean).join(" · ") || t.track}</option>
+            {#each subs as t (t.track)}
+              <option value={t.track}>{[t.lang, t.title, t.forced ? "forced" : "", t.picture ? "pictures" : ""].filter(Boolean).join(" · ") || t.track}</option>
             {/each}
           </select>
         </label>
-        {#if styled && drawing === "starting"}<span class="note">Loading subtitles…</span>{/if}
-        {#if styled && drawing === "failed"}<span class="note">Their styles couldn't be drawn; showing plain text.</span>{/if}
-        {#if pictureSubs.length}<span class="note">{pictureSubs.length} picture subtitle track(s) can't be shown.</span>{/if}
+        {#if drawn && drawing === "starting"}<span class="note">Loading subtitles…</span>{/if}
+        {#if drawn && drawing === "failed"}<span class="note">{pictured ? "These subtitles couldn't be drawn." : "Their styles couldn't be drawn; showing plain text."}</span>{/if}
+        {#if unshown}<span class="note">{unshown} subtitle track(s) can't be shown.</span>{/if}
         {#if resumedFrom}
           <span class="note">Resumed at {clock(resumedFrom)}.</span>
           <button class="small" onclick={startOver}>Start over</button>

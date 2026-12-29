@@ -2,6 +2,13 @@
 
 Each release has a `## <version>` section. The release pipeline publishes that section as the GitHub release notes, and refuses to release a version without one.
 
+## Unreleased
+
+- **Picture subtitles (PGS, from Blu-rays) can be shown.** The page draws them over the video in their own place and colours, fades included; nothing is converted. The first time a track is chosen, ffmpeg reads through the whole video to copy it out, which takes a while for a big file on a slow disk. The copies are kept in the data folder, at most 1 GB of them.
+- When no text track fits, a picture track marked as forced or default is now picked by itself.
+- Full screen works as for styled subtitles: the player's own button keeps them; the browser's own full screen of the video alone (iPhone) can't show them.
+- **For a host:** no new requests: `GET subs` takes `picture=1`, and a track in `episode` has `picture`.
+
 ## 0.4.0
 
 - **Look series up online, off by default** (`ui --lookup anilist|tmdb|both`): plots, genres, years, original titles and posters from [AniList](https://anilist.co) (anime) and [TMDB](https://www.themoviedb.org), and from TMDB also episode titles and plots. Only the server asks, and it sends a series' title or an id from its `.nfo`, nothing else. TMDB needs your own API Read Access Token, in `VIDEO_SHELF_TMDB_KEY`.

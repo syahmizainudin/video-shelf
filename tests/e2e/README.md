@@ -22,6 +22,14 @@ PYTHONPATH=.deps python3 -m videoshelf add /tmp/vs/styled && PYTHONPATH=.deps py
 node tests/e2e/styled.cjs 18922 /tmp/vs
 ```
 
+Picture subtitles the same way, with red boxes made by `tests/pgs.py`:
+
+```bash
+tests/fixtures/make_pictures.sh /tmp/vs/pictures && export VIDEO_SHELF_DB=/tmp/vs/pictures.db
+PYTHONPATH=.deps python3 -m videoshelf add /tmp/vs/pictures && PYTHONPATH=.deps python3 -m videoshelf ui -p 18924 --no-scan &
+node tests/e2e/pictures.cjs 18924 /tmp/vs
+```
+
 The online lookup's page runs against a stand-in for AniList and TMDB, never the real ones:
 
 ```bash
