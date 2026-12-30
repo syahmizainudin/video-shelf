@@ -36,6 +36,7 @@ from cbzwebp.core import natural_key, normalize_path
 from . import names, nfo
 from .convert import CACHE_BYTES, Converter
 from .lookup import Lookup
+from .remote import Remotes
 from .probe import (
     PICTURE_SUBS,
     STYLED_SUBS,
@@ -167,7 +168,8 @@ def episode_sort_key(e: dict) -> tuple:
 class Library:
     """``probe(path) -> summary`` defaults to ffprobe; tests pass their own.
     ``streams``, ``guest_streams``, ``cache_bytes`` and ``picture_height`` are the ``Converter``'s limits. ``lookup`` (``off``,
-    ``anilist``, ``tmdb``, ``both``) and ``tmdb_key`` are ``Lookup``'s."""
+    ``anilist``, ``tmdb``, ``both``) and ``tmdb_key`` are ``Lookup``'s. ``remote_bytes`` is the space for
+    videos a host has watched while they arrive (``Remotes``); 0 turns that off."""
 
     def __init__(
         self,
@@ -182,6 +184,7 @@ class Library:
         picture_height: int = 720,
         lookup: str = "off",
         tmdb_key: str = "",
+        remote_bytes: int = 0,
     ):
         path = Path(db_path)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -192,6 +195,9 @@ class Library:
         )
         self.lookup = Lookup(self, lookup, tmdb_key)
         self._probe = probe or (lambda p: summarize(run_ffprobe(str(p), ffprobe)))
+        self.remotes = Remotes(
+            self.data_dir / "arriving", self._probe, VIDEO_EXT, remote_bytes, self._forget_remote
+        )
         self._lock = threading.RLock()
         self._scan_lock = threading.Lock()  # one scan at a time
         self._closed = False  # set by close(): a running scan stops at the next file
@@ -223,6 +229,7 @@ class Library:
         """Stops conversions and closes the database. A scan still running stops at its next file, and a request still
         running gets an error, never a half-written row."""
         self._closed = True
+        self.remotes.close()
         self.converter.close()
         self.lookup.close()
         with self._lock:
@@ -687,7 +694,31 @@ class Library:
         self.lookup.fill_episodes(int(series_id), eps)
         return eps
 
+    def _remote(self, item_id: int) -> dict:
+        """A video that is still arriving (or was watched that way), as an episode of its own. Whose it
+        is was checked before: ``VideoAPI`` asks ``remotes.owned`` first."""
+        row, prog, live = self.remotes.row(item_id)
+        d = self._episode(row, prog)
+        d.update(series_title="Watching while it arrives", prev_id=None, next_id=None, live=live)
+        return d
+
+    def _forget_remote(self, item_id: int) -> None:
+        for sub in ("subs", "fonts", "converted"):  # a font itself may be another video's too
+            for f in (self.data_dir / sub).glob(f"{item_id}-*"):
+                f.unlink(missing_ok=True)
+
+    def _made_from(self, e: dict) -> dict:
+        """What the things made from an episode are named and made with. A video still arriving has
+        none yet."""
+        if e["id"] > 0:
+            return dict(self._q("SELECT thumb, mtime, sidecars FROM episodes WHERE id = ?", (e["id"],))[0])
+        if not e["live"]["whole"]:
+            raise ValueError("this video hasn't all arrived yet")
+        return {"thumb": "", "mtime": Path(e["path"]).stat().st_mtime, "sidecars": "[]"}
+
     def episode(self, episode_id: int, user_id: int | None = None, visible=None) -> dict:
+        if int(episode_id) < 0:
+            return self._remote(int(episode_id))
         where, args = self._in("s.root_id", visible)
         rows = self._q(
             f"""SELECT e.*, p.position, p.watched, s.title AS series_title FROM episodes e
@@ -823,13 +854,13 @@ class Library:
         """An episode's picture: one next to the file, else a frame ffmpeg takes 10% in, kept in the
         data folder."""
         e = self.episode(episode_id, visible=visible)
-        rows = self._q("SELECT thumb, mtime FROM episodes WHERE id = ?", (e["id"],))
+        made = self._made_from(e)
         video = Path(e["path"])
-        if rows[0]["thumb"]:
-            got = self._read_image(video.parent / rows[0]["thumb"])
+        if made["thumb"]:
+            got = self._read_image(video.parent / made["thumb"])
             if got:
                 return got
-        out = self.data_dir / "thumbs" / f"{e['id']}-{int(rows[0]['mtime'])}.jpg"
+        out = self.data_dir / "thumbs" / f"{e['id']}-{int(made['mtime'])}.jpg"
         if not out.is_file():
             with self._making_one(out), self._ffmpeg_slots:
                 if not self._make_thumb(video, e["duration"], out):
@@ -912,15 +943,13 @@ class Library:
         if styled and not t["styled"]:
             raise ValueError("this subtitle track has no styles")
         form = ["-c", "copy", "-f", "ass"] if styled else ["-f", "webvtt"]
-        rows = self._q("SELECT mtime, sidecars FROM episodes WHERE id = ?", (e["id"],))
+        made = self._made_from(e)
         video = Path(e["path"])
-        out = (
-            self.data_dir / "subs" / f"{e['id']}-{track}-{int(rows[0]['mtime'])}.{'ass' if styled else 'vtt'}"
-        )
+        out = self.data_dir / "subs" / f"{e['id']}-{track}-{int(made['mtime'])}.{'ass' if styled else 'vtt'}"
         if out.is_file():
             return out.read_bytes()
         if track.startswith("x"):
-            src = video.parent / json.loads(rows[0]["sidecars"])[int(track[1:])]["file"]
+            src = video.parent / json.loads(made["sidecars"])[int(track[1:])]["file"]
             if not _inside(src, video.parent) or src.stat().st_size > SUB_MAX:
                 raise ValueError("subtitle file too big or outside the folder")
             cmd = [self.ffmpeg, "-v", "error", "-i", str(src), *form, "-"]
@@ -957,7 +986,7 @@ class Library:
             raise KeyError(track)
         if not t["picture"]:
             raise ValueError("this subtitle track isn't pictures the page can draw")
-        mtime = self._q("SELECT mtime FROM episodes WHERE id = ?", (e["id"],))[0]["mtime"]
+        mtime = self._made_from(e)["mtime"]
         out = self.data_dir / "subs" / f"{e['id']}-{track}-{int(mtime)}.sup"
         with self._making_one(out):
             if not out.is_file():
@@ -994,9 +1023,8 @@ class Library:
         """The fonts attached to an episode's video, by content hash. They are taken out once and kept
         in the data folder one file per different font: a season's episodes usually carry the same ones."""
         e = self.episode(episode_id, visible=visible)
-        rows = self._q("SELECT mtime FROM episodes WHERE id = ?", (e["id"],))
         folder = self.data_dir / "fonts"
-        listing = folder / f"{e['id']}-{int(rows[0]['mtime'])}.json"
+        listing = folder / f"{e['id']}-{int(self._made_from(e)['mtime'])}.json"
         got = self._listed_fonts(listing)
         if got is not None:
             return got

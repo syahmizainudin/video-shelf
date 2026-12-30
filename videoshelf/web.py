@@ -36,6 +36,8 @@ POST_NEEDS = {
     "lookup-clear": MANAGE,
     "lookup-refresh": MANAGE,
 }
+# What works on a video that is still arriving (a negative id, remote.py), and only for its owner.
+REMOTE_ACTIONS = {"episode", "stream", "converted", "subs", "fonts", "font", "convert", "progress"}
 DENIED = {"error": "you don't have permission for this"}
 STREAM_TYPES = {
     ".mp4": "video/mp4",
@@ -90,6 +92,18 @@ class VideoAPI:
         self.visible = visible or (lambda: None)
         self._scan_thread: threading.Thread | None = None
 
+    def _theirs(self, action: str, given: dict, user) -> bool:
+        """False when the request names a video still arriving that isn't this user's, or can't do this."""
+        ids = given.get("ids")
+        for i in (given.get("id"), *(ids if isinstance(ids, list) else ())):
+            try:
+                n = int(i)
+            except (TypeError, ValueError, OverflowError):
+                continue  # refused below, like any other bad id
+            if n < 0 and not (action in REMOTE_ACTIONS and self.lib.remotes.owned(n, user)):
+                return False
+        return True
+
     def _strip(self, d: dict) -> dict:
         """Server paths, and how the online lookup went, only go to managers."""
         if not self.can(MANAGE):
@@ -119,6 +133,8 @@ class VideoAPI:
         if not self.can(WATCH):
             return _json(DENIED, 403)
         user, vis = self.user_of(), self.visible()
+        if not self._theirs(action, query, user):
+            return _json({"error": "not found"}, 404)
         try:
             if action == "roots":
                 if not self.can(MANAGE):
@@ -140,9 +156,13 @@ class VideoAPI:
             if action == "episode":
                 return _json(self._strip(self.lib.episode(int(query.get("id", "")), user, vis)))
             if action == "stream":
-                path = self.lib.file_of(int(query.get("id", "")), vis)
+                eid = int(query.get("id", ""))
+                path = self.lib.file_of(eid, vis)
                 ctype = STREAM_TYPES.get(path.suffix.lower(), "application/octet-stream")
-                return 200, {"Content-Type": ctype, "Cache-Control": "private, max-age=3600"}, FileBody(path)
+                # No caching of one still arriving: an answer cut short must not be kept.
+                cache = "private, max-age=3600" if eid > 0 else "no-store"
+                body = FileBody(path) if eid > 0 else self.lib.remotes.body(eid)
+                return 200, {"Content-Type": ctype, "Cache-Control": cache}, body
             if action == "converted":
                 ep = self.lib.episode(int(query.get("id", "")), visible=vis)
                 picture = str(query.get("video", "copy"))
@@ -187,14 +207,8 @@ class VideoAPI:
         except (KeyError, FileNotFoundError):
             return _json({"error": "not found"}, 404)
         except ValueError as e:
-            return _json(
-                {
-                    "error": str(e)
-                    if action in ("subs", "fonts", "font", "converted")
-                    else "a number id is needed"
-                },
-                400,
-            )
+            ours = action in ("subs", "fonts", "font", "converted") or str(query.get("id")).startswith("-")
+            return _json({"error": str(e) if ours else "a number id is needed"}, 400)
         return _json({"error": "not found"}, 404)
 
     def _cont(self, c: dict) -> dict:
@@ -208,14 +222,19 @@ class VideoAPI:
         if not self.can(need):
             return 403, DENIED
         user, vis = self.user_of(), self.visible()
+        if not self._theirs(action, body, user):
+            return 404, {"error": "not found"}
         try:
             if action == "convert-many":
                 return self._convert_many(body, user, vis)
             if action == "convert":
                 # A POST, so another site can't start one. Asked again every second or two while
                 # waiting and every minute while watching, which keeps the job or its copy alive.
+                ep = self.lib.episode(int(body["id"]), visible=vis)
+                if ep["id"] < 0 and not ep["live"]["whole"]:  # it is made from the whole file
+                    return 200, {"state": "arriving", "progress": 0}
                 return 200, self.lib.converter.request(
-                    self.lib.episode(int(body["id"]), visible=vis),
+                    ep,
                     str(body.get("audio", "")),
                     guest=user is None,
                     ahead=body.get("ahead") is True,
@@ -237,6 +256,11 @@ class VideoAPI:
                     self.lib.episode(int(i), visible=vis)  # 404 when it isn't visible
                 if user is None:
                     return 200, {"ok": True, "saved": False}
+                if action == "progress" and int(body["id"]) < 0:
+                    got = self.lib.remotes.set_progress(
+                        int(body["id"]), body.get("position", 0), body.get("duration", 0)
+                    )
+                    return 200, {"ok": True, "saved": True, **got}
                 if action == "progress":
                     got = self.lib.set_progress(
                         user, int(body["id"]), body.get("position", 0), body.get("duration", 0)

@@ -1,5 +1,6 @@
 <script>
-  // The page: the series grid (#/), a series (#/series/<id>) and the player (#/play/<id>).
+  // The page: the series grid (#/), a series (#/series/<id>) and the player (#/play/<id>;
+  // a negative id is a video that is still arriving, which a host started).
   import { onMount, untrack } from "svelte";
   import { state as getState } from "./api.js";
   import Home from "./Home.svelte";
@@ -28,7 +29,7 @@
   });
 
   function parse(hash) {
-    const m = hash.match(/^#\/(series|play)\/(\d+)/);
+    const m = hash.match(/^#\/(series|play)\/(-?\d+)/);
     return m ? { view: m[1], id: Number(m[2]) } : { view: "home" };
   }
 

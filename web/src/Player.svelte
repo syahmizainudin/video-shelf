@@ -5,6 +5,8 @@
   // A file this browser can't play as it is waits here for the server's converted copy; asking for it
   // again and again is also what keeps the server working on it, and what keeps the copy while it plays.
   // Converting the picture takes many minutes, so that starts only with a click, and goes on by itself.
+  // A video that is still arriving (ep.live, remote.py) plays all the same; its subtitles, and any converting,
+  // wait until the server has the whole file.
   // While an episode plays, the next one is converted if it needs it; its picture only after a converted one.
   import { onMount } from "svelte";
   import { video, post, epNumber, clock } from "./api.js";
@@ -31,26 +33,14 @@
   let lastSent = 0;
 
   const SUBLANG = "videoshelf.sublang";
-  const textSubs = $derived(ep ? ep.subs.filter((t) => t.text) : []);
-  const subs = $derived(ep ? [...textSubs, ...ep.subs.filter((t) => t.picture)] : []); // text first: it's picked first
-  const unshown = $derived(ep ? ep.subs.length - subs.length : 0);
+  const here = $derived(!ep?.live || ep.live.whole); // the whole file is on the server
+  const textSubs = $derived(ep && here ? ep.subs.filter((t) => t.text) : []);
+  const subs = $derived(ep && here ? [...textSubs, ...ep.subs.filter((t) => t.picture)] : []); // text first: it's picked first
+  const unshown = $derived(ep && here ? ep.subs.length - subs.length : 0);
   let subChoice = $state("off");
 
   onMount(() => {
-    video("episode", { id })
-      .then((e) => {
-        ep = e;
-        if (gone) return;
-        verdict = playable(e);
-        if (verdict.kind === "convert") askCopy(false, !verdict.video);
-        const want = localStorage.getItem(SUBLANG);
-        const pick =
-          subs.find((t) => want && want !== "off" && t.lang === want) ||
-          (want === "off" ? null : subs.find((t) => t.forced) || subs.find((t) => t.default));
-        subChoice = pick ? pick.track : "off";
-        document.title = `${e.series_title} · ${epNumber(e)}`;
-      })
-      .catch((e) => (error = e.message));
+    load();
     const onHide = () => document.visibilityState === "hidden" && send(true);
     document.addEventListener("visibilitychange", onHide);
     addEventListener("pagehide", onHide);
@@ -58,6 +48,7 @@
       gone = true;
       clearTimeout(convTimer);
       clearTimeout(nextTimer);
+      clearTimeout(liveTimer);
       send(true);
       clearInterval(timer);
       cancelNext();
@@ -66,6 +57,54 @@
       document.title = "Video";
     };
   });
+
+  async function load() {
+    try {
+      const e = await video("episode", { id });
+      if (gone) return;
+      ep = e;
+      if (e.live && !e.live.whole && e.live.state !== "failed") liveTimer = setTimeout(watchArrival, 1500);
+      if (e.live && e.live.state !== "playable") return;
+      begin();
+    } catch (e) {
+      error = e.message;
+    }
+  }
+
+  function begin() {
+    verdict = playable(ep);
+    if (verdict.kind === "convert") askCopy(false, !verdict.video);
+    pickSubs();
+    document.title = [ep.series_title, epNumber(ep) || ep.title].join(" · ");
+  }
+
+  function pickSubs() {
+    const want = localStorage.getItem(SUBLANG);
+    const pick =
+      subs.find((t) => want && want !== "off" && t.lang === want) ||
+      (want === "off" ? null : subs.find((t) => t.forced) || subs.find((t) => t.default));
+    subChoice = pick ? pick.track : "off";
+  }
+
+  // Asks how a video still arriving is doing, until all of it is there. Only then do its subtitles show.
+  let liveTimer = null;
+  async function watchArrival() {
+    try {
+      const e = await video("episode", { id });
+      if (gone) return;
+      if (!verdict && e.live.state === "playable") {
+        ep = e;
+        begin();
+      } else ep.live = e.live;
+      if (e.live.state === "failed") return;
+      if (e.live.whole) return pickSubs();
+    } catch (e) {
+      if (gone) return;
+      saveNote = e.message; // removed, or the server is away: asked again
+    }
+    liveTimer = setTimeout(watchArrival, verdict ? 3000 : 1000);
+  }
+  const share = $derived(ep?.live?.size ? ep.live.arrived / ep.live.size : 0);
 
   const kindOf = (v) => ({ audio: v.audio, video: v.video || "copy" });
 
@@ -100,6 +139,12 @@
   // while the server still has it is a real one.
   let askedAgain = false;
   function onError() {
+    if (!converted && !here) {
+      // The bytes didn't come in time: carry on from there. The server goes on fetching.
+      startAt = el?.currentTime || startAt;
+      if (ep.live.state !== "failed") setTimeout(() => !gone && el?.load(), 2000);
+      return;
+    }
     if (!converted) return;
     const message = el?.error?.message;
     if (askedAgain) {
@@ -266,8 +311,8 @@
 <div class="player">
   <div class="top">
     {#if ep}
-      <a href={`#/series/${ep.series_id}`}>← {ep.series_title}</a>
-      <span class="t">{epNumber(ep)}{ep.title ? ` · ${ep.title}` : ""}</span>
+      <a href={ep.live ? "#/" : `#/series/${ep.series_id}`}>← {ep.live ? "All series" : ep.series_title}</a>
+      <span class="t">{[epNumber(ep), ep.title].filter(Boolean).join(" · ")}</span>
     {:else}
       <a href="#/">← All series</a>
     {/if}
@@ -275,6 +320,13 @@
 
   {#if error}
     <p class="msg err center">{error}</p>
+  {:else if ep?.live?.state === "failed"}
+    <p class="msg err center">This can't be watched: {ep.live.message}.</p>
+  {:else if ep && !verdict}
+    <div class="center" aria-live="polite">
+      <p>Getting the start of the video…</p>
+      {#if ep.live.message}<p class="note">{ep.live.message}.</p>{/if}
+    </div>
   {:else if ep && verdict}
     {#if verdict.kind === "no"}
       <div class="center">
@@ -286,6 +338,10 @@
         {#if conv && (conv.state === "failed" || conv.state === "off")}
           <p>Can't play this as it is: {verdict.reason}. It couldn't be converted: {conv.error}.</p>
           {#if conv.state === "failed"}<button class="primary" onclick={() => ((conv = null), askCopy(true))}>Try again</button>{/if}
+        {:else if conv?.state === "arriving"}
+          <p>Can't play this as it is: {verdict.reason}. It can be converted once all of it has arrived.</p>
+          <progress max="1" value={share} aria-label="Arrived"></progress>
+          <p class="note">{Math.floor(share * 100)}% arrived.{ep.live.message ? ` ${ep.live.message}.` : ""}</p>
         {:else if verdict.video && (!conv || conv.state === "none")}
           <p>Can't play this as it is: {verdict.reason}.</p>
           {#if conv}
@@ -340,6 +396,7 @@
         </label>
         {#if drawn && drawing === "starting"}<span class="note">Loading subtitles…</span>{/if}
         {#if drawn && drawing === "failed"}<span class="note">{pictured ? "These subtitles couldn't be drawn." : "Their styles couldn't be drawn; showing plain text."}</span>{/if}
+        {#if !here}<span class="note">{Math.floor(share * 100)}% arrived{ep.live.message ? ` (${ep.live.message})` : ""}.{ep.subs.length ? " Subtitles come when all of it is here." : ""}</span>{/if}
         {#if unshown}<span class="note">{unshown} subtitle track(s) can't be shown.</span>{/if}
         {#if resumedFrom}
           <span class="note">Resumed at {clock(resumedFrom)}.</span>
