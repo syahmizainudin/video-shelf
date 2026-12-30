@@ -14,6 +14,7 @@ A library and browser player for your own video series, with progress per user. 
 | `videoshelf/probe.py` | ffprobe: `run_ffprobe`, `summarize` (what is stored), and the RFC 6381 codec strings the page asks the browser about |
 | `videoshelf/nfo.py` | Kodi `tvshow.nfo` and episode `.nfo`, read carefully |
 | `videoshelf/lookup.py` | The online lookup: `choose` (matching), `Services` (AniList and TMDB, spaced), `Lookup` (`Library.lookup`: the worker, the `lookups` table, what a manager does) |
+| `videoshelf/remote.py` | `Remotes` (`Library.remotes`): videos watched while they arrive, for a host that knows where to fetch them |
 | `videoshelf/web.py` | `VideoAPI` at `/api/video/` on cbz-webp's console server, `page()` (ui.html with app.js inlined), `serve_video` |
 | `videoshelf/ui.html` | The page's static part: styles (harbor's colour tokens) and `#app` |
 | `videoshelf/app.js` | The page's code, **built** from `web/` and committed. Never edit by hand |
@@ -64,6 +65,16 @@ Removing a folder, or a file going missing, marks it `missing` and keeps its pro
   - 8-bit High profile, at most 1080p, even sides. Chrome plays 10-bit H.264 that phones and TVs refuse, so a browser check doesn't catch a mistake there: `test_pictures_any_browser_plays` does. HDR is tone mapped.
 - An error shown to the page must not hold a server path.
 - Tests use a stand-in ffmpeg that waits to be told (`ConvertBase`).
+
+## Videos still arriving (`remote.py`)
+
+- **Off unless a host gives it space** (`remote_bytes`) and calls `remotes.add(owner, address)`. Nothing in this repo's own page starts one.
+- **The address is a secret.** Never on the item's `repr`, in a message, a print or a command line. urllib's error texts can repeat it, so every message is ours (`test_the_address_never_shows`). ffprobe and ffmpeg only ever read the cache file.
+- **Ids are negative and never used twice** (browsers cache by address). `Library.episode` answers for one without asking whose it is, so **`VideoAPI._theirs` checks the owner first, for every action**. A new action is refused for them until it's in `REMOTE_ACTIONS`.
+- **One cache file with holes**, one connection, one thread an item. `Remote.have` says what is there. `_next` alone decides what to fetch: what the newest waiting player needs, then what ffprobe reads (`_first`: the start, the end, an MP4's index), then on from the player, then the gaps.
+- What needs the whole file goes through `Library._made_from`, which refuses until it's there; converting answers `arriving`.
+- A stream of one is `no-store`: an answer cut short must not be cached.
+- `_cond` is never held on the network or in ffprobe.
 
 ## Picture subtitles (`web/src/pgs.js`, `web/src/pictures.js`)
 

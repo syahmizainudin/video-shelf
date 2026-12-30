@@ -2,6 +2,10 @@
 
 Each release has a `## <version>` section. The release pipeline publishes that section as the GitHub release notes, and refuses to release a version without one.
 
+## Unreleased
+
+- **For hosts: videos watched while they arrive** (`Library(remote_bytes=)`, `library.remotes`). The host says where a file is; it plays from a cache file that is filled where the player needs it, with one Range connection. Subtitles inside it and converted copies come once it is whole. Off by default; standalone nothing changes. Needs the next cbz-webp release (`FileBody.open`).
+
 ## 0.7.0
 
 - **Convert season** on the series page: on a device that can't decode a season's picture, it converts every episode that needs it, one after another. It shows how far it is and about how long is left, and goes on when you leave. **Stop** drops what you queued; finished copies stay. An episode somebody opens goes first.
