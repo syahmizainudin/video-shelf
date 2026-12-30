@@ -198,6 +198,7 @@ class Library:
         self.remotes = Remotes(
             self.data_dir / "arriving", self._probe, VIDEO_EXT, remote_bytes, self._forget_remote
         )
+        self._forget_remote()  # from before a restart
         self._lock = threading.RLock()
         self._scan_lock = threading.Lock()  # one scan at a time
         self._closed = False  # set by close(): a running scan stops at the next file
@@ -702,9 +703,10 @@ class Library:
         d.update(series_title="Watching while it arrives", prev_id=None, next_id=None, live=live)
         return d
 
-    def _forget_remote(self, item_id: int) -> None:
+    def _forget_remote(self, item_id: int | None = None) -> None:
+        """Remove what was made from a video that arrived, or from every one: only their ids are negative."""
         for sub in ("subs", "fonts", "converted"):  # a font itself may be another video's too
-            for f in (self.data_dir / sub).glob(f"{item_id}-*"):
+            for f in (self.data_dir / sub).glob(f"{item_id}-*" if item_id else "-[0-9]*-*"):
                 f.unlink(missing_ok=True)
 
     def _made_from(self, e: dict) -> dict:

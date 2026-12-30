@@ -328,6 +328,14 @@ class RoomTests(RemoteBase):
         self.until(lambda: not any(t.name == "video-remote" for t in threading.enumerate()), "its thread")
         self.assertEqual(list(self.rem.folder.iterdir()), [])
 
+    def test_a_restart_removes_what_was_made_from_them(self):
+        data = Path(self.tmp.name) / "again"
+        kept = [video(data / "converted" / "12-3-4-aac.mp4"), video(data / "subs" / "12-s0-3.vtt")]
+        for sub in ("converted", "subs", "fonts"):
+            video(data / sub / "-1798614254407-s0-3.x")
+        Library(Path(self.tmp.name) / "again.db", data_dir=data).close()
+        self.assertEqual(sorted(p for p in data.rglob("*") if p.is_file()), sorted(kept))
+
     def test_a_restart_empties_the_folder(self):
         self.whole(self.add())
         keep = video(self.rem.folder / "notes.txt")
