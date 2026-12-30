@@ -2,10 +2,11 @@
 
 Each release has a `## <version>` section. The release pipeline publishes that section as the GitHub release notes, and refuses to release a version without one.
 
-## Unreleased
+## 0.7.0
 
 - **Convert season** on the series page: on a device that can't decode a season's picture, it converts every episode that needs it, one after another. It shows how far it is and about how long is left, and goes on when you leave. **Stop** drops what you queued; finished copies stay. An episode somebody opens goes first.
 - A season never removes its own copies to make room: when the space for converted files is full, it stops and says so. Restarting empties the queue; press the button again for the rest.
+- Fixed: a guest opening an episode could push out a picture conversion that was only being made ahead of time.
 - **For a host:** `POST convert-many` takes `id` (the series), `ids` (its episodes) and `do` (`start`, `stop` or `look`); 401 for a guest.
 
 ## 0.6.0
