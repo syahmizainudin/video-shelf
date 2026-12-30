@@ -10,7 +10,7 @@ A library and browser player for your own video series. Point it at a folder of 
 - **Looks series up online if you want it to** (off by default): plots, genres and posters from AniList and TMDB, below what your own files say.
 - **Video folders are only read.** Thumbnails, subtitles, their fonts and converted copies go in video-shelf's own data folder.
 
-It runs on its own; harbor (a private project) will mount it as a Video tab.
+It runs on its own; [harbor](https://github.com/syahmizainudin/harbor) mounts it as a Video tab.
 
 ## Install
 

@@ -4,7 +4,7 @@ Instructions for coding agents working in this repository. Read `README.md` for 
 
 ## What this repo is
 
-A library and browser player for your own video series, with progress per user. A public tool; harbor (private) mounts it as a Video tab, as it does cbz-shelf and rpgm-shelf. The plan, phase by phase, is harbor's `docs/plan-video.md`.
+A library and browser player for your own video series, with progress per user. A public tool; harbor (also public) mounts it as a Video tab, as it does cbz-shelf and rpgm-shelf. The plan, phase by phase, is harbor's `docs/plan-video.md`.
 
 | Path | What it is |
 |---|---|
