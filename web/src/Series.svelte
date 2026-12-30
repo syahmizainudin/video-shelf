@@ -4,6 +4,7 @@
   import { video, post, epNumber, seasonName, clock, posterUrl } from "./api.js";
   import { playable } from "./playable.js";
   import Credit from "./Credit.svelte";
+  import SeasonConvert from "./SeasonConvert.svelte";
   import Match from "./Match.svelte";
 
   let { id, guest = false, lookup = null } = $props(); // lookup: managers, with the online lookup on; a guest's favourites and watched marks aren't kept
@@ -29,6 +30,19 @@
 
   const season = $derived(s ? s.seasons.find((x) => x.season === open) : null);
   const nextEp = $derived(s ? s.seasons.flatMap((x) => x.episodes).find((e) => e.id === s.next) : null);
+
+  // The episodes of this season whose picture this device can't decode, and how their copies are going.
+  const pictures = $derived(guest || !season ? [] : season.episodes.filter((e) => verdict(e).video));
+  let copies = $state({});
+  function hint(e, v) {
+    if (v.kind !== "convert") return "";
+    if (!v.video) return ", so it's converted first";
+    const c = copies[e.id];
+    if (c?.state === "ready") return "; a converted copy is ready";
+    if (c?.state === "running") return `; converting, ${Math.round(c.progress * 100)}%`;
+    if (c?.state === "waiting") return "; waiting to be converted";
+    return ", so it has to be converted";
+  }
 
   async function act(fn) {
     error = "";
@@ -84,6 +98,9 @@
         <button class="small" onclick={() => markSeason(false)}>Mark unwatched</button>
       </span>
     </div>
+    {#if pictures.length}
+      {#key pictures.map((e) => e.id).join()}<SeasonConvert {id} eps={pictures} onstates={(x) => (copies = x)} />{/key}
+    {/if}
     <ul class="eps">
       {#each season.episodes as e (e.id)}
         {@const v = verdict(e)}
@@ -93,7 +110,7 @@
             <a href={`#/play/${e.id}`} class="t">{epNumber(e)}{e.title ? ` · ${e.title}` : ""}</a>
             <span class="note">
               {clock(e.duration)}{e.watched ? " · watched" : e.position ? ` · ${clock(e.position)} in` : ""}
-              {#if v.kind !== "direct"}{" "}· <span class={v.kind === "no" ? "bad" : "warn"}>{v.reason}{v.kind !== "convert" ? "" : v.video ? ", so it has to be converted" : ", so it's converted first"}</span>{/if}
+              {#if v.kind !== "direct"}{" "}· <span class={v.kind === "no" ? "bad" : "warn"}>{v.reason}{hint(e, v)}</span>{/if}
             </span>
             {#if e.plot}<span class="note plot">{e.plot}</span>{/if}
             {#if e.position && e.duration && !e.watched}

@@ -11,6 +11,10 @@ rules: at most one at a time, beside the ``streams``, at low priority; started o
 locks, a tab is closed), but then gives way to somebody who is waiting. ``picture_height`` is the
 tallest picture it makes, and 0 turns it off.
 
+**Many at once** (``keep``): pictures queued for a whole season stay queued with nobody asking, until
+they are made or the user who queued them stops them. They are made one after another, after anything
+somebody waits for, and never push out copies of their own batch.
+
 **Jobs.** A page asks for a copy and keeps asking until it's ready; those requests are also what keeps
 the job alive. A job nobody has asked about for ``IDLE`` seconds is stopped. At most ``streams`` run
 at once, and at most ``guest_streams`` that only guests want, which queue behind signed-in users'. A copy
@@ -37,6 +41,7 @@ from pathlib import Path
 from .probe import ProbeError, run_ffprobe
 
 IDLE = 150  # seconds without a request before a job stops; browsers slow a hidden tab to one a minute
+KEEP_FAILED = 24 * 3600  # a queued picture that failed is shown this long after nobody asks
 IN_USE = 600  # seconds after its last use that a copy is never removed (the player reports every minute)
 TICK = 0.5
 CACHE_BYTES = 20 * 1024**3
@@ -69,12 +74,15 @@ class Job:
     created: float
     seen: float
     height: int = 0  # the tallest picture to make; 0: the picture is copied
-    hdr: bool = False
+    hdr: bool | None = None  # None: not looked at yet
     began: float = 0.0
     state: str = "waiting"  # waiting | running | stopping | failed
     progress: float = 0.0
     error: str = ""
     note: str = ""
+    kept_by: set = field(default_factory=set)  # the users who queued it with keep()
+    batch: float = 0.0  # when that was (time.time())
+    failed: float = 0.0  # when it did (time.monotonic())
     requeue: bool = False  # asked for again (or put back) while stopping
     proc: subprocess.Popen | None = field(default=None, repr=False)
     thread: threading.Thread | None = field(default=None, repr=False)
@@ -109,7 +117,7 @@ class Converter:
         self._lock = threading.RLock()
         self._wake = threading.Event()
         self._jobs: dict[Path, Job] = {}
-        self._hdr: dict[Path, bool] = {}  # by copy, so by the file's time and size too
+        self._look: Job | None = None  # a picture job whose turn has come, to be looked at for HDR
         self._thread: threading.Thread | None = None
         self._cleaned = False
         self._closed = False
@@ -170,9 +178,6 @@ class Converter:
         ``start`` none is begun."""
         out, st = self._out(ep, audio, picture)
         height = min(self.picture_height, max(HEIGHTS)) if picture != "copy" else 0
-        # ffprobe takes a moment, so not under the lock, and once a file.
-        if height and start and not guest and out not in self._hdr and not out.exists():
-            self._hdr[out] = self._is_hdr(ep["path"])
         now = time.monotonic()
         with self._lock:
             if self._use(out):
@@ -194,41 +199,120 @@ class Converter:
                     return {"state": "off", "error": "sign in to have files converted"}
                 if not start:
                     return {"state": "none"}
-                first = ep["audio"][0] if ep["audio"] else {}
-                duration = float(ep["duration"] or 0)
-                job = self._jobs[out] = Job(
-                    src=Path(ep["path"]),
-                    out=out,
-                    audio=self._sound(ep, audio, picture),
-                    video_codec=ep["video"]["codec"],
-                    channels=int(first.get("channels") or 0),
-                    duration=duration,
-                    size=self._size(height, duration) or st.st_size,
-                    height=height,
-                    hdr=self._hdr.get(out, False),
-                    guest=guest,
-                    ahead=ahead,
-                    created=now,
-                    seen=now,
-                )
-            job.seen = now
-            job.guest = job.guest and guest
-            job.ahead = job.ahead and ahead
+                job = self._add(ep, out, st.st_size, self._sound(ep, audio, picture), height, guest, ahead)
+            if not (guest and job.height):  # a guest only looks: a picture's place isn't theirs to change
+                job.seen = now
+                job.guest = job.guest and guest
+                job.ahead = job.ahead and ahead
             if job.state == "stopping":
                 job.requeue = True
             self._start_thread()
-            answer = {
-                "state": "waiting" if job.state == "stopping" else job.state,
-                "progress": round(job.progress, 3),
-            }
-            if job.height and job.state == "running" and job.progress > 0.02:
-                answer["left"] = round((now - job.began) * (1 - job.progress) / job.progress)
-            if job.error:
-                answer["error"] = job.error
-            elif job.note:
-                answer["note"] = job.note
+            answer = self._answer(job)
         self._wake.set()
         return answer
+
+    def _add(self, ep: dict, out: Path, size: int, audio: str, height: int, guest: bool, ahead: bool) -> Job:
+        first = ep["audio"][0] if ep["audio"] else {}
+        duration, now = float(ep["duration"] or 0), time.monotonic()
+        job = self._jobs[out] = Job(
+            src=Path(ep["path"]),
+            out=out,
+            audio=audio,
+            video_codec=ep["video"]["codec"],
+            channels=int(first.get("channels") or 0),
+            duration=duration,
+            size=self._size(height, duration) or size,
+            height=height,
+            guest=guest,
+            ahead=ahead,
+            created=now,
+            seen=now,
+        )
+        return job
+
+    @staticmethod
+    def _answer(job: Job) -> dict:
+        answer = {
+            "state": "waiting" if job.state == "stopping" else job.state,
+            "progress": round(job.progress, 3),
+        }
+        if job.height and job.state == "running" and job.progress > 0.02:
+            answer["left"] = round((time.monotonic() - job.began) * (1 - job.progress) / job.progress)
+        if job.error:
+            answer["error"] = job.error
+        elif job.note:
+            answer["note"] = job.note
+        return answer
+
+    # ------------------------------------------------------------ many pictures at once
+    @property
+    def pictures_on(self) -> bool:
+        return self.streams > 0 and self.picture_height > 0 and not self._closed
+
+    def keep(self, eps: list[dict], user) -> None:
+        """Queues the pictures of these episodes, in this order, for ``user``. Copies that exist are
+        marked as used, and one that failed is tried again."""
+        batch, height = time.time(), min(self.picture_height, max(HEIGHTS))
+        with self._lock:
+            if not self.pictures_on:
+                raise ValueError("converting the picture is turned off")
+            for ep in eps:
+                try:
+                    out, st = self._out(ep, "aac", "h264")
+                except FileNotFoundError:
+                    continue
+                if self._use(out):
+                    continue
+                job = self._jobs.get(out)
+                if job and job.state == "failed":
+                    job = None
+                if job is None:
+                    job = self._add(ep, out, st.st_size, self._sound(ep, "aac", "h264"), height, False, True)
+                elif job.state == "stopping":
+                    job.requeue = True
+                job.kept_by.add(user)
+                job.batch = batch
+            if self._jobs:
+                self._start_thread()
+        self._wake.set()
+
+    def unkeep(self, eps: list[dict], user) -> None:
+        """Takes back what ``user`` queued. One somebody else queued, or is waiting for, goes on."""
+        with self._lock:
+            for ep in eps:
+                with contextlib.suppress(FileNotFoundError):
+                    out, _ = self._out(ep, "aac", "h264")
+                    job = self._jobs.get(out)
+                    if not job or user not in job.kept_by:
+                        continue
+                    job.kept_by.discard(user)
+                    if job.kept_by or not job.ahead:
+                        continue
+                    if job.state == "running":
+                        self._stop(job)
+                    elif job.state == "stopping":
+                        job.requeue = False
+                    else:
+                        del self._jobs[out]
+        self._wake.set()
+
+    def pictures(self, eps: list[dict], user) -> list[dict]:
+        """How the picture of each episode is going, without asking for any: ``request``'s answer, with
+        ``mine`` for one that ``user`` queued."""
+        answers = []
+        with self._lock:
+            for ep in eps:
+                try:
+                    out, _ = self._out(ep, "aac", "h264")
+                except FileNotFoundError:
+                    answers.append({"state": "failed", "error": "the file is missing"})
+                    continue
+                job = self._jobs.get(out)
+                if job:
+                    answers.append(self._answer(job) | {"mine": user in job.kept_by})
+                else:
+                    answers.append({"state": "ready" if out.exists() else "none"})
+        return answers
 
     @staticmethod
     def _size(height: int, duration: float) -> int:
@@ -254,6 +338,10 @@ class Converter:
                 if not self._jobs or self._closed:
                     self._thread = None
                     return
+                look, self._look = self._look, None
+            if look:  # ffprobe takes a moment, so not under the lock
+                look.hdr = self._is_hdr(str(look.src))
+                continue
             self._wake.wait(TICK)
             self._wake.clear()
 
@@ -267,7 +355,9 @@ class Converter:
             if job.height and job.state == "running" and not (self.picture_height and self.streams):
                 self._stop(job)  # turned off meanwhile
             elif now - job.seen > IDLE:
-                if job.state == "running" and job.height:
+                if job.kept_by and (job.state != "failed" or now - job.failed < KEEP_FAILED):
+                    job.ahead = True  # its turn comes, with nobody asking
+                elif job.state == "running" and job.height:
                     job.ahead = True  # finished anyway, unless somebody is waiting for another
                 elif job.state == "running":
                     self._stop(job)
@@ -302,7 +392,10 @@ class Converter:
             except OSError as e:  # its text would name the folder
                 self._fail(job, f"can't use the folder for converted files: {e.strerror or type(e).__name__}")
                 continue
-            if ok:
+            if ok and kind and job.hdr is None:
+                self._look = job  # launched by the next tick, at once
+                full.add(kind)
+            elif ok:
                 self._launch(job)
 
     def _give_way(self, job: Job, busy: list[Job], places: int) -> None:
@@ -338,6 +431,11 @@ class Converter:
         over = sum(size for _, size, _ in copies) + coming + job.size - self.cache_bytes
         short = coming + job.size - shutil.disk_usage(self.folder).free
         need, gone, freed = max(over, short), [], 0
+        if job.kept_by and job.ahead:
+            # Its own batch is newer, so it comes last: a season never pushes out its first episodes.
+            copies = [c for c in copies if c[0] < job.batch]
+            if need > sum(size for _, size, _ in copies):
+                raise ValueError(f"the space for converted files ({gb(self.cache_bytes)}) is full")
         for used, size, path in copies:
             if freed >= need:
                 break
@@ -442,7 +540,7 @@ class Converter:
 
     @staticmethod
     def _fail(job: Job, why: str) -> None:
-        job.state, job.error = "failed", why
+        job.state, job.error, job.failed = "failed", why, time.monotonic()
 
     @staticmethod
     def _stop(job: Job, requeue: bool = False) -> None:

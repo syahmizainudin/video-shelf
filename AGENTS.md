@@ -54,10 +54,11 @@ Removing a folder, or a file going missing, marks it `missing` and keeps its pro
 - **The cache** is kept across restarts and trimmed by last use (the file's mtime). `_make_room` removes nothing unless the new copy will then fit, and never a copy used in the last ten minutes.
 - HEVC is tagged `hvc1`: Safari doesn't play `hev1`.
 - **A converted picture** (`video=h264`, asked for only when the browser can't decode the file's own) takes minutes and most of the processor, so it differs. Keep these:
-  - It starts only when somebody clicks; the page otherwise asks with `start: false`. The next episode's is made ahead only while a converted picture plays.
+  - It starts only when somebody clicks (**Convert it** in the player, **Convert season** on the series page); the page otherwise asks with `start: false`. The next episode's is made ahead only while a converted picture plays.
   - Never started by a guest, who may play a finished copy.
   - One at a time, in its own place, so it never holds up the quick copies; run with `nice`.
   - It goes on when nobody asks any more (phones lock), and then gives way to somebody waiting.
+  - **A season** (`POST convert-many`, `keep`/`unkeep`/`pictures`) queues many. They stay queued with nobody asking (`kept_by`), come after anything somebody waits for, and are put back in the queue when they give way. A batch never removes its own copies for room (`batch`): it fails with the reason. Stop takes back only what that user queued. Never for a guest, not even to look; and a guest who opens a queued episode never changes the order. The queue is in memory: a restart empties it, and finished copies stay.
   - Room is reckoned from its bit rate (`HEIGHTS`, `-maxrate`), not from the original's size.
   - One copy a file for every device: `_sound` decides its sound (AAC copied, anything else made AAC), not the browser.
   - 8-bit High profile, at most 1080p, even sides. Chrome plays 10-bit H.264 that phones and TVs refuse, so a browser check doesn't catch a mistake there: `test_pictures_any_browser_plays` does. HDR is tone mapped.

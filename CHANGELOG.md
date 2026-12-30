@@ -2,6 +2,12 @@
 
 Each release has a `## <version>` section. The release pipeline publishes that section as the GitHub release notes, and refuses to release a version without one.
 
+## Unreleased
+
+- **Convert season** on the series page: on a device that can't decode a season's picture, it converts every episode that needs it, one after another. It shows how far it is and about how long is left, and goes on when you leave. **Stop** drops what you queued; finished copies stay. An episode somebody opens goes first.
+- A season never removes its own copies to make room: when the space for converted files is full, it stops and says so. Restarting empties the queue; press the button again for the rest.
+- **For a host:** `POST convert-many` takes `id` (the series), `ids` (its episodes) and `do` (`start`, `stop` or `look`); 401 for a guest.
+
 ## 0.6.0
 
 - **The picture can be converted** for a device that can't decode it, such as HEVC on many phones, TVs and Linux browsers. **Convert it** in the player makes an H.264 copy, up to 720p (`--picture`: 480, 720, 1080, or 0 for never). It takes minutes for a 1080p episode and can take hours for a film in 4K; it carries on when you leave the page and shows about how long is left. The next episode is converted while you watch a converted one.

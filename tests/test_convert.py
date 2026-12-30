@@ -349,15 +349,14 @@ class PictureTests(ConvertBase):
         self.until_state(0, "failed", **self.PIC)
         self.assertIn("0.7 GB", self.ask(0, **self.PIC)["error"])
 
-    def test_hdr_is_remembered_for_try_again(self):
+    def test_hdr_is_looked_at_again_for_try_again(self):
         self.conv.cache_bytes = 1000
-        with mock.patch.object(self.conv, "_is_hdr", return_value=True) as probe:
+        with mock.patch.object(self.conv, "_is_hdr", return_value=True):
             self.until_state(0, "failed", **self.PIC)
             self.conv.cache_bytes = 1 << 40
             self.ask(0, retry=True, **self.PIC)
             self.until_state(0, "running", **self.PIC)
         self.assertTrue(self.job(0).hdr)
-        probe.assert_called_once()
 
     def test_one_copy_whatever_the_browser_hears(self):
         ep = self.lib.episode(self.ids[0])
@@ -376,6 +375,146 @@ class PictureTests(ConvertBase):
         self.assertNotIn("tonemap", cmd)
         self.job(0).hdr = True
         self.assertIn("tonemap", " ".join(self.conv.command(self.job(0))))
+
+
+class SeasonTests(ConvertBase):
+    """Many pictures queued at once: made one after another, with nobody asking."""
+
+    def setUp(self):
+        super().setUp()
+        self.series = self.lib.series_list()[0]["id"]
+
+    def many(self, do="look", ids=None, status=200):
+        ids = self.ids if ids is None else ids
+        got, answer = self.api.post("convert-many", {"id": self.series, "ids": ids, "do": do})
+        self.assertEqual(got, status, answer)
+        return answer
+
+    def states(self):
+        return [self.many()["episodes"][str(i)]["state"] for i in self.ids]
+
+    def test_made_in_order_with_nobody_asking(self):
+        self.assertEqual(self.states(), ["none"] * 3)
+        self.assertEqual(self.conv._jobs, {})  # looking starts nothing
+        self.many("start")
+        with mock.patch.object(C, "IDLE", 0.05):
+            for n in range(3):
+                want = ["ready"] * n + ["running"] + ["waiting"] * (2 - n)
+                self.until(lambda want=want: self.states() == want, want)
+                time.sleep(0.15)  # well past IDLE
+                self.assertEqual(self.states(), want)
+                self.finish(n)
+            self.until(lambda: self.states() == ["ready"] * 3, "all made")
+        self.until(lambda: not self.conv._jobs and self.conv._thread is None, "nothing left running")
+
+    def test_gives_way_and_carries_on(self):
+        self.many("start")
+        self.until(lambda: self.states()[0] == "running", "the first")
+        self.until_state(2, "running", video="h264")  # somebody opens the third
+        self.assertEqual(self.states()[0], "waiting")
+        self.finish(2)
+        self.until(lambda: self.states() == ["running", "waiting", "ready"], "back to the first")
+
+    def test_a_guest_doesnt_change_the_order(self):
+        self.many("start")
+        self.until(lambda: self.states()[0] == "running", "the first")
+        self.user = None
+        for start in (False, True):  # the player asks this for as long as it's open
+            self.assertEqual(self.ask(2, start=start, video="h264")["state"], "waiting")
+            time.sleep(0.15)
+            self.user = 1
+            self.assertEqual(self.states(), ["running", "waiting", "waiting"])
+            self.user = None
+
+    def test_a_late_failure_is_still_shown(self):
+        self.many("start")
+        self.until(lambda: self.states()[0] == "running", "the first")
+        self.job_of(0).seen -= 2 * C.KEEP_FAILED  # queued days ago
+        self.finish(0, "fail")
+        self.until(lambda: self.states()[0] == "failed", "failed")
+        time.sleep(0.1)
+        self.assertEqual(self.states()[0], "failed")
+        self.job_of(0).failed -= C.KEEP_FAILED + 1
+        self.until(lambda: self.states()[0] == "none", "forgotten a day later")
+
+    def job_of(self, n):
+        return self.conv._jobs[self.conv._out(self.lib.episode(self.ids[n]), "aac", "h264")[0]]
+
+    def test_stop_is_only_for_your_own(self):
+        self.many("start")
+        self.until(lambda: self.states()[0] == "running", "the first")
+        self.user = 2
+        self.many("start", self.ids[1:2])
+        self.assertFalse(self.many()["episodes"][str(self.ids[0])]["mine"])
+        self.assertTrue(self.many()["episodes"][str(self.ids[1])]["mine"])
+        self.user = 1
+        self.many("stop")
+        self.until(lambda: self.states() == ["none", "running", "none"], "only the other user's is left")
+        self.many("stop")  # not theirs
+        self.assertEqual(self.states()[1], "running")
+        self.user = 2
+        self.many("stop")
+        self.until(lambda: self.states() == ["none"] * 3, "stopped")
+        self.assertEqual([f for f in self.files() if "h264" in f], [])
+
+    def test_stop_leaves_one_somebody_waits_for(self):
+        self.many("start")
+        self.until_state(0, "running", video="h264")  # it is open in a player
+        self.many("stop")
+        time.sleep(0.1)
+        self.assertEqual(self.states(), ["running", "none", "none"])
+
+    def test_a_failure_doesnt_stop_the_rest_and_start_tries_again(self):
+        self.finish(0, "fail")
+        self.many("start")
+        self.until(lambda: self.states() == ["failed", "running", "waiting"], "the next one")
+        with mock.patch.object(C, "IDLE", 0.02):
+            time.sleep(0.2)
+            self.assertEqual(self.states()[0], "failed")  # still shown
+        (self.gate / "S01E01.ac3.mkv").unlink(missing_ok=True)
+        self.finish(0)
+        self.many("start")
+        self.finish(1)
+        self.finish(2)
+        self.until(lambda: self.states() == ["ready"] * 3, "all made")
+
+    def test_it_never_removes_its_own_copies_for_room(self):
+        self.many("start")
+        self.until(lambda: self.states()[0] == "running", "the first")
+        job = self.conv._jobs[self.conv._out(self.lib.episode(self.ids[2]), "aac", "h264")[0]]
+        job.size, self.conv.cache_bytes = 500, 1000
+        copies = {}
+        for name, when in (("old", job.batch - 2000), ("mine", job.batch + 1)):
+            copies[name] = self.conv.folder / f"{name}.mp4"
+            copies[name].write_bytes(b"x" * 400)
+            os.utime(copies[name], (when, when))
+        with mock.patch.object(C, "IN_USE", -1000):  # none is in use
+            self.assertTrue(self.conv._make_room(job, []))
+            self.assertEqual([p.exists() for p in copies.values()], [False, True])
+            job.size = 700
+            with self.assertRaisesRegex(ValueError, "is full"):
+                self.conv._make_room(job, [])
+            self.assertTrue(copies["mine"].exists())
+            job.ahead = False  # somebody waits for it: then the usual rule
+            self.assertTrue(self.conv._make_room(job, []))
+            self.assertFalse(copies["mine"].exists())
+
+    def test_turned_off(self):
+        self.conv.picture_height = 0
+        self.assertFalse(self.many()["on"])
+        self.assertIn("turned off", self.many("start", status=400)["error"])
+
+    def test_who_and_what(self):
+        self.many("everything", status=400)
+        self.many("start", ids="all", status=400)
+        self.many("start", ids=["1"], status=400)
+        self.assertEqual(self.many("start", ids=[999])["episodes"], {})  # not of this series
+        self.vis = set()
+        self.many("start", status=404)
+        self.vis, self.user = None, None
+        for do in ("start", "stop", "look"):
+            self.many(do, status=401)
+        self.assertEqual(self.conv._jobs, {})
 
 
 class CacheTests(ConvertBase):

@@ -15,6 +15,17 @@ node tests/e2e/picture.cjs 18921 /tmp/vs   # converting the picture (HEVC): the 
 node tests/e2e/ui.cjs 18921 /tmp/vs     # the page, light and dark, phone width; screenshots in /tmp/vs
 ```
 
+Converting a season needs a library whose only series is a season of HEVC episodes, 45 seconds or so each:
+
+```bash
+D="/tmp/vs/slib/Season Show/Season 1"; mkdir -p "$D"
+ffmpeg -f lavfi -i testsrc2=s=1280x720:r=24:d=45 -f lavfi -i sine=d=45 -c:v libx265 -preset ultrafast -pix_fmt yuv420p10le -c:a aac "$D/Season.Show.S01E01.mkv"
+cp "$D/Season.Show.S01E01.mkv" "$D/Season.Show.S01E02.mkv"; cp "$D/Season.Show.S01E01.mkv" "$D/Season.Show.S01E03.mkv"
+export VIDEO_SHELF_DB=/tmp/vs/season.db
+PYTHONPATH=.deps python3 -m videoshelf add /tmp/vs/slib && PYTHONPATH=.deps python3 -m videoshelf ui -p 18925 --no-scan &
+node tests/e2e/season.cjs 18925 /tmp/vs
+```
+
 Styled subtitles have their own small library (a plain blue picture, so red pixels are the subtitle):
 
 ```bash

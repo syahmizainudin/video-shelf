@@ -24,6 +24,7 @@ WATCH, MANAGE = "video.watch", "video.manage"
 POST_NEEDS = {
     "progress": WATCH,
     "convert": WATCH,
+    "convert-many": WATCH,
     "watched": WATCH,
     "favourite": WATCH,
     "add-root": MANAGE,
@@ -208,6 +209,8 @@ class VideoAPI:
             return 403, DENIED
         user, vis = self.user_of(), self.visible()
         try:
+            if action == "convert-many":
+                return self._convert_many(body, user, vis)
             if action == "convert":
                 # A POST, so another site can't start one. Asked again every second or two while
                 # waiting and every minute while watching, which keeps the job or its copy alive.
@@ -282,6 +285,26 @@ class VideoAPI:
         self._scan_thread = threading.Thread(target=self._scan, name="video-scan", daemon=True)
         self._scan_thread.start()
         return True
+
+    def _convert_many(self, body: dict, user, vis):
+        """The pictures of several episodes of one series: ``do`` is ``start``, ``stop`` or ``look``."""
+        ids, do = body.get("ids"), body.get("do")
+        if do not in ("start", "stop", "look"):
+            raise ValueError("do must be start, stop or look")
+        if not isinstance(ids, list) or not all(type(i) is int for i in ids):
+            raise ValueError("ids must be a list of episode ids")
+        if user is None:
+            return 401, {"error": "sign in to have pictures converted"}
+        series = int(body["id"])
+        self.lib.show(series, user, visible=vis)  # KeyError when it isn't there for this user
+        wanted, conv = set(ids), self.lib.converter
+        eps = [e for e in self.lib.episodes_of(series, user) if e["id"] in wanted]
+        if do == "start":
+            conv.keep(eps, user)
+        elif do == "stop":
+            conv.unkeep(eps, user)
+        states = zip(eps, conv.pictures(eps, user), strict=True)
+        return 200, {"on": conv.pictures_on, "episodes": {str(e["id"]): s for e, s in states}}
 
     def _scan(self) -> None:
         try:
