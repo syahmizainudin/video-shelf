@@ -4,7 +4,7 @@ Each release has a `## <version>` section. The release pipeline publishes that s
 
 ## Unreleased
 
-- **For hosts: videos watched while they arrive** (`Library(remote_bytes=)`, `library.remotes`). The host says where a file is; it plays from a cache file that is filled where the player needs it, with one Range connection. Subtitles inside it and converted copies come once it is whole. Off by default; standalone nothing changes. Needs the next cbz-webp release (`FileBody.open`).
+- **For hosts: videos watched while they arrive** (`Library(remote_bytes=)`, `library.remotes`). The host says where a file is; it plays from a cache file that is filled where the player needs it, with one Range connection. Subtitles inside it and converted copies come once it is whole. Off by default; standalone nothing changes. Pins cbz-webp 0.5.2, which it needs (`FileBody.open`).
 
 ## 0.7.0
 
