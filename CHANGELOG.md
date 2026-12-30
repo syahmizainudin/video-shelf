@@ -2,6 +2,11 @@
 
 Each release has a `## <version>` section. The release pipeline publishes that section as the GitHub release notes, and refuses to release a version without one.
 
+## Unreleased
+
+- **New colours**, the same as harbor's: navy text on a cool grey, a deeper blue for buttons and links, and a dark theme in the same blues. Text has a contrast of at least 4.5:1 in both, hint text inside fields included.
+- Links are in the page's blue instead of the browser's.
+
 ## 0.8.0
 
 - **For hosts: videos watched while they arrive** (`Library(remote_bytes=)`, `library.remotes`). The host says where a file is; it plays from a cache file that is filled where the player needs it, with one Range connection. Subtitles inside it and converted copies come once it is whole. Off by default; standalone nothing changes. Pins cbz-webp 0.5.2, which it needs (`FileBody.open`).

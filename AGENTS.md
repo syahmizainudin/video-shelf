@@ -129,7 +129,7 @@ One SQLite connection (`check_same_thread=False`) behind an `RLock`, WAL, foreig
 
 ## The page
 
-Svelte 5, built by Vite into `videoshelf/app.js` (one IIFE, CSS injected) and inlined into `ui.html` by `web.page()`: one file, no CDN, no outside requests, works offline and in dark mode. Colours only through the `:root` tokens (harbor's `docs/design.md`). URLs are relative (`api/video/...`), so the page works at `/` standalone and at `/video` in harbor. After any change in `web/`, run `npm run build` there and commit `videoshelf/app.js` and `videoshelf/ass/` with the source; CI fails when they differ. New npm packages are exact-pinned devDependencies, build-time only.
+Svelte 5, built by Vite into `videoshelf/app.js` (one IIFE, CSS injected) and inlined into `ui.html` by `web.page()`: one file, no CDN, no outside requests, works offline and in dark mode. Colours only through the `:root` tokens (harbor's `docs/design.md`). The colours are one block between two comments, the same text in harbor's `harbor/ui/shell.html` (the original) and every tool's page: change it there and copy it, because harbor's tests compare the copies. `--player` is this page's own, outside the block. URLs are relative (`api/video/...`), so the page works at `/` standalone and at `/video` in harbor. After any change in `web/`, run `npm run build` there and commit `videoshelf/app.js` and `videoshelf/ass/` with the source; CI fails when they differ. New npm packages are exact-pinned devDependencies, build-time only.
 
 ## Testing
 
