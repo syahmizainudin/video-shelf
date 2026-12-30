@@ -302,6 +302,23 @@ class RoomTests(RemoteBase):
         with mock.patch.object(R.shutil, "disk_usage", return_value=mock.Mock(free=MB)):
             self.assertIn("free disk space", self.state(self.add(), "failed")["message"])
 
+    def test_closed_while_connecting_makes_no_file(self):
+        asked, go = threading.Event(), threading.Event()
+
+        def address():
+            asked.set()
+            go.wait(10)
+            return self.src.url, "a.mkv"
+
+        self.rem.add(5, address)
+        thread = next(t for t in threading.enumerate() if t.name == "video-remote")
+        self.assertTrue(asked.wait(10))
+        self.rem.close()
+        go.set()
+        thread.join(10)
+        self.assertFalse(thread.is_alive())
+        self.assertFalse(self.rem.folder.exists())
+
     def test_at_most_so_many(self):
         with mock.patch.object(R, "ITEMS_MAX", 1):
             self.add()

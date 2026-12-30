@@ -486,8 +486,9 @@ class Remotes:
         gb = f"{self.space / 1024**3:.0f} GB"
         if size > self.space:
             raise RemoteError(f"it is {size / 1024**3:.1f} GB, more than the space for these videos ({gb})")
-        self.folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         with self._cond:
+            self._still(item)
+            self.folder.mkdir(parents=True, exist_ok=True, mode=0o700)
             others = [i for i in self._items.values() if i.size and i.state != FAILED and i is not item]
             over = sum(i.size for i in others) + size - self.space
             old = sorted((i for i in others if time.monotonic() - i.used > IN_USE), key=lambda i: i.used)
@@ -503,11 +504,18 @@ class Remotes:
             item.size = size
         for other in gone:
             self._remove(other)
-        fd = os.open(item.path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
-        try:
-            os.truncate(fd, size)
-        finally:
-            os.close(fd)
+        with self._cond:
+            self._still(item)
+            fd = os.open(item.path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+            try:
+                os.truncate(fd, size)
+            finally:
+                os.close(fd)
+
+    def _still(self, item: Remote) -> None:
+        """With ``_cond`` held: nothing is made on the disk after ``close`` or a removal."""
+        if self._over(item):
+            raise OSError("not wanted any more")
 
     def _remove(self, item: Remote) -> None:
         with self._cond:
