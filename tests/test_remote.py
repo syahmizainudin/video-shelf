@@ -248,6 +248,8 @@ class ArriveTests(RemoteBase):
         self.src.hold = 512 * 1024
         i = self.add()
         self.state(i, "playable")
+        # At the hold, 600 KB is near enough to wait for; from further back the connection would jump there.
+        self.until(lambda: self.item(i)["arrived"] >= (512 + 64) * 1024)
         with mock.patch.object(R, "READ_WAIT", 0.05), self.get("stream", id=i)[2].open() as f:
             f.seek(600 * 1024)
             self.assertEqual(f.read(10), b"")
