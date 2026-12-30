@@ -35,7 +35,7 @@ const check = (ok, what) => {
     "Test.Show.S01E01.Pilot.720p.WEB.mp4": "direct",
     "Test.Show.S01E02.mkv": "direct",
     "Test.Show.S01E03.mkv": "convert",
-    "Test.Show.S01E04.mkv": process.env.HEVC === "1" ? "direct" : "no",
+    "Test.Show.S01E04.mkv": process.env.HEVC === "1" ? "direct" : "convert",
     "Test.Show.S01E05.mkv": "direct",
     "Test.Show.S02E01.webm": "direct",
     "Test.Show.S02E02.mkv": "direct", // FLAC
@@ -72,30 +72,31 @@ const check = (ok, what) => {
         }),
       url,
     );
-  const convert = (id, audio) =>
+  const convert = (id, audio, video) =>
     page.evaluate(async (body) => {
-      for (let i = 0; i < 100; i++) {
+      for (let i = 0; i < 300; i++) {
         const r = await fetch("/api/video/convert", { method: "POST", headers: { "Content-Type": "application/json" }, body });
         const a = await r.json();
         if (a.state !== "waiting" && a.state !== "running") return a.state;
         await new Promise((ok) => setTimeout(ok, 200));
       }
       return "timeout";
-    }, JSON.stringify({ id, audio }));
+    }, JSON.stringify({ id, audio, video }));
   const one = async ([name, want]) => {
     if (want === "no") return;
     const id = byName[name].id;
-    if (!name.endsWith(".ts")) {
+    const got = await page.evaluate((ep) => playable(ep), byName[name]);
+    if (!name.endsWith(".ts") && !got.video) {
       const r = await play(`/api/video/stream?id=${id}`);
       const sound = want === "direct" ? r.audio > 0 : r.audio === 0;
       check(!r.err && r.frames > 0 && sound && r.t >= 10, `${name} plays after a seek, ${want === "direct" ? "with" : "without"} sound: ${JSON.stringify(r)}`);
     }
     if (want !== "convert") return;
-    const audio = name.endsWith(".ts") ? "copy" : "aac";
-    const got = await page.evaluate((ep) => playable(ep), byName[name]);
+    const audio = name.endsWith(".ts") || got.video ? "copy" : "aac";
+    const video = got.video || "copy";
     check(got.audio === audio, `${name}: sound ${got.audio}`);
-    const state = await convert(id, audio);
-    const c = await play(`/api/video/converted?id=${id}&audio=${audio}`);
+    const state = await convert(id, audio, video);
+    const c = await play(`/api/video/converted?id=${id}&audio=${audio}&video=${video}`);
     check(state === "ready" && !c.err && c.frames > 0 && c.audio > 0 && c.t >= 10, `${name} converted (${state}) plays after a seek, with sound: ${JSON.stringify(c)}`);
   };
   const names = Object.entries(expected);

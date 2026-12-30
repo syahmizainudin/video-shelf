@@ -93,7 +93,7 @@
             <a href={`#/play/${e.id}`} class="t">{epNumber(e)}{e.title ? ` · ${e.title}` : ""}</a>
             <span class="note">
               {clock(e.duration)}{e.watched ? " · watched" : e.position ? ` · ${clock(e.position)} in` : ""}
-              {#if v.kind !== "direct"}{" "}· <span class={v.kind === "no" ? "bad" : "warn"}>{v.reason}{v.kind === "convert" ? ", so it's converted first" : ""}</span>{/if}
+              {#if v.kind !== "direct"}{" "}· <span class={v.kind === "no" ? "bad" : "warn"}>{v.reason}{v.kind !== "convert" ? "" : v.video ? ", so it has to be converted" : ", so it's converted first"}</span>{/if}
             </span>
             {#if e.plot}<span class="note plot">{e.plot}</span>{/if}
             {#if e.position && e.duration && !e.watched}

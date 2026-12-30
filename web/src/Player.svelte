@@ -4,7 +4,8 @@
   // styled.js, picture ones by pictures.js, the rest as WebVTT), and the next episode at the end.
   // A file this browser can't play as it is waits here for the server's converted copy; asking for it
   // again and again is also what keeps the server working on it, and what keeps the copy while it plays.
-  // While an episode plays, the next one is converted if it needs it.
+  // Converting the picture takes many minutes, so that starts only with a click, and goes on by itself.
+  // While an episode plays, the next one is converted if it needs it; its picture only after a converted one.
   import { onMount } from "svelte";
   import { video, post, epNumber, clock } from "./api.js";
   import { playable } from "./playable.js";
@@ -41,7 +42,7 @@
         ep = e;
         if (gone) return;
         verdict = playable(e);
-        if (verdict.kind === "convert") askCopy();
+        if (verdict.kind === "convert") askCopy(false, !verdict.video);
         const want = localStorage.getItem(SUBLANG);
         const pick =
           subs.find((t) => want && want !== "off" && t.lang === want) ||
@@ -66,25 +67,28 @@
     };
   });
 
-  async function askCopy(retry = false) {
+  const kindOf = (v) => ({ audio: v.audio, video: v.video || "copy" });
+
+  // start: false only asks how it's going, and the answer can be that there is no copy ("none").
+  async function askCopy(retry = false, start = true) {
     clearTimeout(convTimer);
     let wait = 1500;
     try {
-      const r = await post("convert", { id: ep.id, audio: verdict.audio, retry });
+      const r = await post("convert", { id: ep.id, ...kindOf(verdict), retry, start });
       if (gone || silentOk) return;
       conv = r;
       if (r.state === "ready") {
-        converted ||= `api/video/converted?id=${ep.id}&audio=${verdict.audio}&t=${Date.now()}`;
+        converted ||= `api/video/converted?id=${ep.id}&${new URLSearchParams(kindOf(verdict))}&t=${Date.now()}`;
         wait = 60000; // still watching: the copy stays
       } else {
-        if (r.state === "failed" || r.state === "off") return;
+        if (["failed", "off", "none"].includes(r.state)) return;
       }
     } catch (e) {
       if (gone) return;
       if (!converted) conv = { state: conv?.state || "waiting", progress: conv?.progress || 0, note: `${e.message}; trying again` };
       wait = 5000;
     }
-    convTimer = setTimeout(askCopy, wait);
+    convTimer = setTimeout(() => askCopy(false, start), wait);
   }
 
   function playSilent() {
@@ -106,7 +110,7 @@
     startAt = el?.currentTime || startAt;
     converted = "";
     conv = null;
-    askCopy();
+    askCopy(false, !verdict.video);
   }
 
   // The next episode, converted while this one plays. Asked about every 20 seconds until it's done.
@@ -115,9 +119,9 @@
     if (!ep.next_id || gone) return;
     try {
       const v = playable(await video("episode", { id: ep.next_id }));
-      if (v.kind !== "convert") return;
+      if (v.kind !== "convert" || (v.video && !converted.includes("video=h264"))) return;
       const ask = async () => {
-        const r = await post("convert", { id: ep.next_id, audio: v.audio, ahead: true }).catch(() => ({ state: "waiting" }));
+        const r = await post("convert", { id: ep.next_id, ...kindOf(v), ahead: true }).catch(() => ({ state: "waiting" }));
         if (!gone && (r.state === "waiting" || r.state === "running")) nextTimer = setTimeout(ask, 20000);
       };
       if (!gone) await ask();
@@ -275,19 +279,25 @@
     {#if verdict.kind === "no"}
       <div class="center">
         <p>Can't play this in this browser yet: {verdict.reason}.</p>
-        <p class="note">Its picture would need converting, which video-shelf doesn't do. Another browser or device may play it.</p>
+        <p class="note">A converted copy wouldn't play here either. Another browser or device may play it.</p>
       </div>
     {:else if verdict.kind === "convert" && !converted && !silentOk}
       <div class="center" aria-live="polite">
         {#if conv && (conv.state === "failed" || conv.state === "off")}
           <p>Can't play this as it is: {verdict.reason}. It couldn't be converted: {conv.error}.</p>
           {#if conv.state === "failed"}<button class="primary" onclick={() => ((conv = null), askCopy(true))}>Try again</button>{/if}
+        {:else if verdict.video && (!conv || conv.state === "none")}
+          <p>Can't play this as it is: {verdict.reason}.</p>
+          {#if conv}
+            <button class="primary" onclick={() => ((conv = { state: "waiting", progress: 0 }), askCopy())}>Convert it</button>
+            <p class="note">The server makes a copy that plays here. That takes minutes for an episode, and can take hours for a film in 4K. You can leave and come back.</p>
+          {/if}
         {:else}
           <p>{conv?.state === "running" ? "Converting" : "Waiting to convert"}: {verdict.reason}.</p>
           <progress max="1" value={conv?.state === "running" ? conv.progress : 0} aria-label="Converted"></progress>
           <p class="note">
             {#if conv?.note}{conv.note}.
-            {:else if conv?.state === "running"}{Math.round(conv.progress * 100)}%. It starts playing when it's done.
+            {:else if conv?.state === "running"}{Math.round(conv.progress * 100)}%{conv.left ? `, ${conv.left < 90 ? "about a minute" : `about ${Math.round(conv.left / 60)} minutes`} left` : ""}. It starts playing when it's done.{verdict.video ? " You can leave: it goes on." : ""}
             {:else}It starts when the server is free.{/if}
           </p>
         {/if}

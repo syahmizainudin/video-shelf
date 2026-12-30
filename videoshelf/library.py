@@ -166,7 +166,7 @@ def episode_sort_key(e: dict) -> tuple:
 
 class Library:
     """``probe(path) -> summary`` defaults to ffprobe; tests pass their own.
-    ``streams``, ``guest_streams`` and ``cache_bytes`` are the ``Converter``'s limits. ``lookup`` (``off``,
+    ``streams``, ``guest_streams``, ``cache_bytes`` and ``picture_height`` are the ``Converter``'s limits. ``lookup`` (``off``,
     ``anilist``, ``tmdb``, ``both``) and ``tmdb_key`` are ``Lookup``'s."""
 
     def __init__(
@@ -179,6 +179,7 @@ class Library:
         streams: int = 1,
         guest_streams: int = 1,
         cache_bytes: int = CACHE_BYTES,
+        picture_height: int = 720,
         lookup: str = "off",
         tmdb_key: str = "",
     ):
@@ -186,7 +187,9 @@ class Library:
         path.parent.mkdir(parents=True, exist_ok=True)
         self.data_dir = Path(data_dir) if data_dir else path.parent / "video-shelf-data"
         self.ffmpeg, self.ffprobe = ffmpeg, ffprobe
-        self.converter = Converter(self.data_dir / "converted", ffmpeg, streams, guest_streams, cache_bytes)
+        self.converter = Converter(
+            self.data_dir / "converted", ffmpeg, streams, guest_streams, cache_bytes, ffprobe, picture_height
+        )
         self.lookup = Lookup(self, lookup, tmdb_key)
         self._probe = probe or (lambda p: summarize(run_ffprobe(str(p), ffprobe)))
         self._lock = threading.RLock()

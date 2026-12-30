@@ -144,7 +144,8 @@ class VideoAPI:
                 return 200, {"Content-Type": ctype, "Cache-Control": "private, max-age=3600"}, FileBody(path)
             if action == "converted":
                 ep = self.lib.episode(int(query.get("id", "")), visible=vis)
-                path = self.lib.converter.file_of(ep, str(query.get("audio", "")))
+                picture = str(query.get("video", "copy"))
+                path = self.lib.converter.file_of(ep, str(query.get("audio", "")), picture)
                 if path is None:
                     return _json({"error": "not converted (any more)"}, 404)
                 return (
@@ -216,6 +217,8 @@ class VideoAPI:
                     guest=user is None,
                     ahead=body.get("ahead") is True,
                     retry=body.get("retry") is True,
+                    picture=str(body.get("video", "copy")),
+                    start=body.get("start") is not False,
                 )
             if action in ("progress", "watched", "favourite"):
                 if action == "favourite":

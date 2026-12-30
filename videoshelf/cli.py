@@ -9,6 +9,7 @@ import signal
 import sys
 import webbrowser
 
+from .convert import HEIGHTS
 from . import __version__
 from .library import Library, default_db
 from .lookup import CHOICES
@@ -40,6 +41,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     u.add_argument(
         "--cache-gb", type=float, default=20, help="most space converted files may take, in GB (default 20)"
+    )
+    u.add_argument(
+        "--picture",
+        type=int,
+        choices=(0, *HEIGHTS),
+        default=720,
+        help="tallest picture made for a browser that can't decode a file's own, such as HEVC; takes "
+        "minutes and most of the processor, one at a time (default 720; 0: never)",
     )
     u.add_argument(
         "--lookup",
@@ -134,6 +143,7 @@ def cmd_ui(lib: Library, args) -> int:
     from .web import serve_video
 
     lib.converter.streams = max(args.streams, 0)
+    lib.converter.picture_height = args.picture
     lib.converter.cache_bytes = int(max(args.cache_gb, 0) * 1024**3)
     try:
         server, api = serve_video(args.port, lib)

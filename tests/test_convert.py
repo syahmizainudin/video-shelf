@@ -9,6 +9,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from typing import ClassVar
 from unittest import mock
 
 from cbzwebp.web import FileBody
@@ -49,6 +50,7 @@ class ConvertBase(unittest.TestCase):
         self.lib = Library(self.dir / "video.db", ffmpeg=str(ffmpeg), probe=CountingProbe())
         self.lib.add_root(str(self.root))
         self.conv = self.lib.converter
+        self.conv.ffprobe = str(self.dir / "no-ffprobe")  # the stand-in tests need no real one
         self.user, self.vis = 1, None
         self.api = VideoAPI(self.lib, user_of=lambda: self.user, visible=lambda: self.vis)
         self.ids = [e["id"] for e in self.lib.episodes_of(self.lib.series_list()[0]["id"])]
@@ -260,6 +262,122 @@ class GuestTests(ConvertBase):
         self.assertEqual(self.ask(0)["state"], "off")
 
 
+class PictureTests(ConvertBase):
+    """A converted picture takes many minutes, so it has its own rules."""
+
+    PIC: ClassVar = {"video": "h264"}
+
+    def job(self, n):
+        return self.conv._jobs[self.conv._out(self.lib.episode(self.ids[n]), "aac", "h264")[0]]
+
+    def test_only_with_start(self):
+        self.assertEqual(self.ask(0, start=False, **self.PIC), {"state": "none"})
+        self.assertEqual(self.conv._jobs, {})
+        self.until_state(0, "running", **self.PIC)
+        self.assertEqual(self.ask(0, start=False, **self.PIC)["state"], "running")
+        self.finish(0)
+        self.until_state(0, "ready", start=False, **self.PIC)
+        q = {"id": str(self.ids[0]), "audio": "aac"}
+        self.assertEqual(self.api.get("converted", q | self.PIC)[0], 200)
+        self.assertEqual(self.api.get("converted", q)[0], 404)  # another copy, not made
+
+    def test_it_says_how_long(self):
+        self.until_state(0, "running", **self.PIC)
+        self.until(lambda: self.job(0).progress == 0.5, "half way")
+        self.job(0).began -= 300
+        self.assertAlmostEqual(self.ask(0, **self.PIC)["left"], 300, delta=2)
+        self.until_state(1, "running")
+        self.assertNotIn("left", self.ask(1))  # over in a moment anyway
+
+    def test_it_never_holds_up_the_quick_ones(self):
+        self.until_state(0, "running", **self.PIC)
+        self.ask(1, **self.PIC)
+        self.until_state(2, "running")
+        self.assertEqual(self.ask(1, **self.PIC)["state"], "waiting")  # one picture at a time
+        self.conv.streams = 3
+        time.sleep(0.1)
+        self.assertEqual(self.ask(1, **self.PIC)["state"], "waiting")
+
+    def test_it_goes_on_when_nobody_asks(self):
+        self.until_state(0, "running", **self.PIC)
+        with mock.patch.object(C, "IDLE", 0.05):
+            time.sleep(0.3)
+            self.assertEqual(self.job(0).state, "running")
+            self.finish(0)
+            self.until(lambda: not self.conv._jobs, "finished")
+        self.assertEqual(self.ask(0, start=False, **self.PIC)["state"], "ready")
+
+    def test_left_alone_it_gives_way_to_somebody_waiting(self):
+        self.until_state(0, "running", **self.PIC)
+        self.ask(1, **self.PIC)
+        time.sleep(0.1)
+        self.assertEqual(self.job(0).state, "running")  # somebody is still there
+        self.job(0).seen -= C.IDLE + 1
+        self.until_state(1, "running", **self.PIC)
+
+    def test_guests_only_watch(self):
+        self.user = None
+        self.assertIn("sign in", self.ask(0, **self.PIC)["error"])
+        self.assertEqual(self.ask(0, ahead=True, **self.PIC)["state"], "off")
+        self.user = 1
+        self.until_state(0, "running", **self.PIC)
+        self.user = None
+        self.assertEqual(self.ask(0, **self.PIC)["state"], "running")
+        self.finish(0)
+        self.until_state(0, "ready", **self.PIC)
+
+    def test_turned_off(self):
+        self.until_state(0, "running", **self.PIC)
+        self.ask(1, **self.PIC)
+        self.conv.picture_height = 0  # while one runs and one waits
+        self.until(
+            lambda: self.conv._out(self.lib.episode(self.ids[0]), "aac", "h264")[0] not in self.conv._jobs,
+            "stopped",
+        )
+        self.until_state(1, "failed", **self.PIC)
+        self.assertEqual(self.ask(2, **self.PIC)["state"], "off")
+        self.until_state(2, "running")  # sound still is converted
+        self.assertFalse([f for f in self.files() if "h264" in f])
+
+    def test_what_the_request_may_say(self):
+        for bad in ("hevc", "", "h264 -y /etc/passwd", None):
+            status, _ = self.api.post("convert", {"id": self.ids[0], "audio": "aac", "video": bad})
+            self.assertEqual(status, 400, bad)
+
+    def test_room_is_for_the_copy_not_the_original(self):
+        self.conv.cache_bytes = 1000  # the original is a few bytes, 24 minutes of picture isn't
+        self.until_state(0, "failed", **self.PIC)
+        self.assertIn("0.7 GB", self.ask(0, **self.PIC)["error"])
+
+    def test_hdr_is_remembered_for_try_again(self):
+        self.conv.cache_bytes = 1000
+        with mock.patch.object(self.conv, "_is_hdr", return_value=True) as probe:
+            self.until_state(0, "failed", **self.PIC)
+            self.conv.cache_bytes = 1 << 40
+            self.ask(0, retry=True, **self.PIC)
+            self.until_state(0, "running", **self.PIC)
+        self.assertTrue(self.job(0).hdr)
+        probe.assert_called_once()
+
+    def test_one_copy_whatever_the_browser_hears(self):
+        ep = self.lib.episode(self.ids[0])
+        for codec, sound in (("aac", "copy"), ("ac3", "aac"), ("flac", "aac"), ("opus", "aac")):
+            ep["audio"][0]["codec"] = codec
+            asked = ("copy", "aac")
+            self.assertEqual(len({self.conv._out(ep, a, "h264")[0] for a in asked}), 1, codec)
+            self.assertEqual({self.conv._sound(ep, a, "h264") for a in asked}, {sound}, codec)
+            self.assertEqual(self.conv._sound(ep, "copy", "copy"), "copy")
+
+    def test_the_command(self):
+        self.until_state(0, "running", **self.PIC)
+        cmd = " ".join(self.conv.command(self.job(0)))
+        for part in ("format=yuv420p", "-profile:v high", "-maxrate 4000000"):
+            self.assertIn(part, cmd)
+        self.assertNotIn("tonemap", cmd)
+        self.job(0).hdr = True
+        self.assertIn("tonemap", " ".join(self.conv.command(self.job(0))))
+
+
 class CacheTests(ConvertBase):
     SIZE = len(b"video-bytes")
 
@@ -330,6 +448,59 @@ class RealConvertTests(unittest.TestCase):
                 self.assertEqual((a["codec_name"], a["channels"]), (codec, channels))
                 data = out.read_bytes()
                 self.assertLess(data.index(b"moov"), data.index(b"mdat"))  # plays before it's all read
+
+    def test_pictures_any_browser_plays(self):
+        """10 bits, HDR, upright, very wide, odd sides and an old codec: all become 8-bit H.264 that fits."""
+        x265 = ["-c:v", "libx265", "-preset", "ultrafast", "-pix_fmt", "yuv420p10le"]
+        pq = "log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "lib"
+            for name, size, extra in (
+                ("ten", "640x360", [*x265, "-x265-params", "log-level=error"]),
+                ("hdr", "640x360", [*x265, "-x265-params", pq]),
+                ("big", "1280x720", []),
+                ("tall", "360x1000", []),
+                ("wide", "1500x400", []),
+                ("odd", "321x181", ["-pix_fmt", "yuv444p"]),
+                ("old", "640x360", ["-c:v", "mpeg2video"]),
+            ):
+                make_clip(
+                    root / "Show" / f"{name}.mkv",
+                    1,
+                    ["-vf", f"scale={size.replace('x', ':')},setsar=1", *extra],
+                )
+            lib = Library(Path(tmp) / "video.db", picture_height=480)
+            self.addCleanup(lib.close)
+            lib.add_root(str(root))
+            want = {
+                "ten": (640, 360),
+                "hdr": (640, 360),
+                "big": (854, 480),
+                "tall": (308, 854),
+                "wide": (854, 228),
+                "odd": (320, 180),
+                "old": (640, 360),
+            }
+            for ep in lib.episodes_of(1):
+                name = Path(ep["path"]).stem
+                with self.subTest(name):
+                    end = time.monotonic() + 30
+                    while (got := lib.converter.request(ep, "aac", picture="h264"))["state"] != "ready":
+                        self.assertNotEqual(got["state"], "failed", got)
+                        self.assertLess(time.monotonic(), end)
+                        time.sleep(0.05)
+                    v, a = self.streams(lib.converter.file_of(ep, "aac", "h264"))
+                    self.assertEqual(
+                        (v["codec_name"], v["profile"], v["pix_fmt"], a["codec_name"]),
+                        ("h264", "High", "yuv420p", "aac"),
+                    )
+                    for side, asked in zip((v["width"], v["height"]), want[name], strict=True):
+                        self.assertAlmostEqual(side, asked, delta=6)  # even sides, same shape
+                    self.assertEqual(lib.converter._is_hdr(ep["path"]), name == "hdr")
+                    if name == "big":
+                        self.assertEqual((v["width"], v["height"]), (854, 480))
+                    if name == "hdr":
+                        self.assertEqual(v.get("color_transfer"), "bt709")
 
     def test_every_sound_the_page_copies_goes_in_an_mp4(self):
         with tempfile.TemporaryDirectory() as tmp:

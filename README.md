@@ -3,8 +3,9 @@
 A library and browser player for your own video series. Point it at a folder of series, browse them by poster, and watch in the browser. Where you stopped, what you've watched and your favourites are kept on the server for each user, so they follow you to any browser.
 
 - **Plays files as they are** where the browser can: it gets the file itself, and seeking works. Tested in Chrome: MP4 and MKV with H.264 (8- and 10-bit) and AAC, FLAC or Opus sound, and WebM with VP9 and Opus. HEVC plays where the computer can decode it in hardware.
-- **Asks the browser first.** Before playing, the page checks what this browser can decode. A file it can't play says why ("can't decode HEVC 10-bit video") instead of showing a black picture. Converting the picture isn't built.
+- **Asks the browser first.** Before playing, the page checks what this browser can decode. A file it can't play says why ("can't decode HEVC 10-bit video") instead of showing a black picture.
 - **Converts what's cheap to convert.** Sound the browser can't play (AC3, E-AC3, DTS, TrueHD) becomes AAC stereo, and a file it can't open (`.ts`, `.avi`) is repackaged. ffmpeg makes an MP4 copy with the picture untouched, and it plays when it's finished: a 24-minute 1080p episode takes a minute or two. The next episode is converted while you watch, and **Play without sound now** skips the wait.
+- **Converts the picture when you ask.** For a device that can't decode a file's picture, **Convert it** makes an H.264 copy, up to 720p unless you choose otherwise. That is slow (minutes for a 1080p episode, hours for a film in 4K), so it runs one at a time at low priority and carries on when you leave the page. HDR becomes normal colours.
 - **Series, seasons and episodes from names.** `Season 1` / `Specials` folders, `S01E02`, `1x02`, dates, and anime numbering (`[Group] Show - 02 [1080p]`). Kodi `.nfo` files win over names.
 - **Subtitles** next to a file (`.srt`, `.vtt`, `.ass`, `Show.S01E02.en.srt`) and inside it (SRT, ASS, PGS). **ASS subtitles keep their styles**: fonts attached to the video, colours, positions and effects, drawn by [JASSUB](https://github.com/ThaUnknown/jassub) in the page, offline. Where a browser can't do that, they show as plain text. **Picture subtitles (PGS, from Blu-rays)** are drawn over the video too, without converting it. DVD ones (VobSub) can't be shown.
 - **Looks series up online if you want it to** (off by default): plots, genres and posters from AniList and TMDB, below what your own files say.
@@ -32,7 +33,7 @@ video-shelf ui --open            # the library on http://127.0.0.1:8772/
 
 | Command | What it does |
 |---|---|
-| `ui [-p 8772] [--open] [--no-scan] [--streams 1] [--cache-gb 20] [--lookup off]` | The library page. Rescans the folders at start-up (in the background) unless `--no-scan`. `--streams`: files converted at once (0: never). `--cache-gb`: space for converted copies; the longest unused go first. `--lookup`: see below. |
+| `ui [-p 8772] [--open] [--no-scan] [--streams 1] [--cache-gb 20] [--picture 720] [--lookup off]` | The library page. Rescans the folders at start-up (in the background) unless `--no-scan`. `--streams`: files converted at once (0: never). `--cache-gb`: space for converted copies; the longest unused go first. `--picture`: the tallest picture made for a device that can't decode a file's own (480, 720, 1080; 0: never). `--lookup`: see below. |
 | `add FOLDER` | Add a folder of series and scan it. |
 | `scan` | Rescan every folder: new, changed and missing files. |
 | `roots` | List the folders. |

@@ -1,8 +1,15 @@
 """Copies a browser can play, for files it can't open or whose sound it can't play.
 
-The picture is never re-encoded: ffmpeg copies it into an MP4, with the first audio track copied too
+Mostly the picture isn't touched: ffmpeg copies it into an MP4, with the first audio track copied too
 or converted to AAC stereo. The finished MP4 is then streamed like any other file, so seeking is
 exact. A 24-minute 1080p episode takes seconds (copy) to a minute or two (sound converted).
+
+**The picture** (``picture="h264"``) is converted only for a browser that can't decode it, such as HEVC
+where the device has no decoder. That takes many minutes and most of the processor, so it has its own
+rules: at most one at a time, beside the ``streams``, at low priority; started only on purpose
+(``start``); never started by a guest; and once running it goes on when nobody asks any more (a phone
+locks, a tab is closed), but then gives way to somebody who is waiting. ``picture_height`` is the
+tallest picture it makes, and 0 turns it off.
 
 **Jobs.** A page asks for a copy and keeps asking until it's ready; those requests are also what keeps
 the job alive. A job nobody has asked about for ``IDLE`` seconds is stopped. At most ``streams`` run
@@ -17,6 +24,7 @@ unfinished one is a ``.part.mp4``, removed when the converter first runs again.
 from __future__ import annotations
 
 import contextlib
+import math
 import os
 import shutil
 import subprocess
@@ -26,12 +34,23 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .probe import ProbeError, run_ffprobe
+
 IDLE = 150  # seconds without a request before a job stops; browsers slow a hidden tab to one a minute
 IN_USE = 600  # seconds after its last use that a copy is never removed (the player reports every minute)
 TICK = 0.5
 CACHE_BYTES = 20 * 1024**3
 PART = ".part.mp4"
 AUDIO = ("copy", "aac")
+PICTURE = ("copy", "h264")
+# Tallest picture -> the most bits a second its copy may use, which also bounds the copy's size.
+HEIGHTS = {480: 2_000_000, 720: 4_000_000, 1080: 8_000_000}
+AUDIO_BITS = 192_000
+HDR = {"smpte2084", "arib-std-b67"}  # PQ (HDR10) and HLG: grey and flat when shown as normal video
+TO_SDR = (
+    "zscale=t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,"
+    "tonemap=mobius:desat=0,zscale=t=bt709:m=bt709:r=tv"
+)
 MP4_VIDEO = {"h264", "hevc", "vp9", "av1"}  # what ffmpeg puts in an MP4 and some browser plays
 MP4_AUDIO = {"aac", "mp3", "opus", "flac", "ac3", "eac3"}
 
@@ -49,6 +68,9 @@ class Job:
     ahead: bool  # only wanted ahead of time
     created: float
     seen: float
+    height: int = 0  # the tallest picture to make; 0: the picture is copied
+    hdr: bool = False
+    began: float = 0.0
     state: str = "waiting"  # waiting | running | stopping | failed
     progress: float = 0.0
     error: str = ""
@@ -67,7 +89,8 @@ def gb(n: float) -> str:
 
 
 class Converter:
-    """``streams`` and ``guest_streams`` may be changed while it runs; 0 turns converting off."""
+    """``streams``, ``guest_streams`` and ``picture_height`` may be changed while it runs; 0 ``streams``
+    turns converting off, 0 ``picture_height`` only converting the picture."""
 
     def __init__(
         self,
@@ -76,29 +99,46 @@ class Converter:
         streams: int = 1,
         guest_streams: int = 1,
         cache_bytes: int = CACHE_BYTES,
+        ffprobe: str = "ffprobe",
+        picture_height: int = 720,
     ):
         self.folder = Path(folder)
-        self.ffmpeg = ffmpeg
+        self.ffmpeg, self.ffprobe = ffmpeg, ffprobe
+        self.picture_height = picture_height
         self.streams, self.guest_streams, self.cache_bytes = streams, guest_streams, cache_bytes
         self._lock = threading.RLock()
         self._wake = threading.Event()
         self._jobs: dict[Path, Job] = {}
+        self._hdr: dict[Path, bool] = {}  # by copy, so by the file's time and size too
         self._thread: threading.Thread | None = None
         self._cleaned = False
         self._closed = False
 
     # ------------------------------------------------------------ requests
-    def _out(self, ep: dict, audio: str) -> tuple[Path, os.stat_result]:
+    def _out(self, ep: dict, audio: str, picture: str = "copy") -> tuple[Path, os.stat_result]:
         """The copy's file for an episode: a changed original gets a new one. ValueError for a choice
         that can't work, FileNotFoundError when the original is gone."""
         if audio not in AUDIO:
             raise ValueError("audio must be copy or aac")
-        if ep["video"]["codec"] not in MP4_VIDEO:
+        if picture not in PICTURE:
+            raise ValueError("video must be copy or h264")
+        audio = self._sound(ep, audio, picture)
+        if picture == "copy" and ep["video"]["codec"] not in MP4_VIDEO:
             raise ValueError(f"{ep['video']['codec']} video can't be copied into an MP4")
         if audio == "copy" and ep["audio"] and ep["audio"][0]["codec"] not in MP4_AUDIO:
             raise ValueError(f"{ep['audio'][0]['codec']} sound can't be copied into an MP4")
         st = Path(ep["path"]).stat()
-        return self.folder / f"{ep['id']}-{st.st_mtime_ns}-{st.st_size}-{audio}.mp4", st
+        # Not the height: a copy made before the setting changed is still a good one, and may be playing.
+        kind = audio if picture == "copy" else f"{audio}-{picture}"
+        return self.folder / f"{ep['id']}-{st.st_mtime_ns}-{st.st_size}-{kind}.mp4", st
+
+    @staticmethod
+    def _sound(ep: dict, audio: str, picture: str) -> str:
+        """A converted picture gets one copy that every device plays, whatever sound this browser asked
+        for: another whole conversion only for the sound would take as long again."""
+        if picture == "copy":
+            return audio
+        return "copy" if ep["audio"] and ep["audio"][0]["codec"] == "aac" else "aac"
 
     @staticmethod
     def _use(out: Path) -> bool:
@@ -109,17 +149,30 @@ class Converter:
             return False
         return True
 
-    def file_of(self, ep: dict, audio: str) -> Path | None:
+    def file_of(self, ep: dict, audio: str, picture: str = "copy") -> Path | None:
         """The finished copy, or None."""
-        out, _ = self._out(ep, audio)
+        out, _ = self._out(ep, audio, picture)
         return out if self._use(out) else None
 
     def request(
-        self, ep: dict, audio: str, guest: bool = False, ahead: bool = False, retry: bool = False
+        self,
+        ep: dict,
+        audio: str,
+        guest: bool = False,
+        ahead: bool = False,
+        retry: bool = False,
+        picture: str = "copy",
+        start: bool = True,
     ) -> dict:
         """Asks for a copy of an episode (``Library.episode``), and says how it's going: ``state`` is
-        ``ready``, ``waiting``, ``running`` (with ``progress``, 0 to 1), ``failed`` or ``off``."""
-        out, st = self._out(ep, audio)
+        ``ready``, ``waiting``, ``running`` (with ``progress``, 0 to 1, and for a picture ``left``,
+        about how many seconds), ``failed``, ``off``, or ``none``: there is no copy, and without
+        ``start`` none is begun."""
+        out, st = self._out(ep, audio, picture)
+        height = min(self.picture_height, max(HEIGHTS)) if picture != "copy" else 0
+        # ffprobe takes a moment, so not under the lock, and once a file.
+        if height and start and not guest and out not in self._hdr and not out.exists():
+            self._hdr[out] = self._is_hdr(ep["path"])
         now = time.monotonic()
         with self._lock:
             if self._use(out):
@@ -133,17 +186,26 @@ class Converter:
             if job is None:
                 if self.streams < 1:
                     return {"state": "off", "error": "converting is turned off"}
+                if picture != "copy" and not height:
+                    return {"state": "off", "error": "converting the picture is turned off"}
+                if picture != "copy" and guest:
+                    return {"state": "off", "error": "sign in to have its picture converted"}
                 if guest and self.guest_streams < 1:
                     return {"state": "off", "error": "sign in to have files converted"}
+                if not start:
+                    return {"state": "none"}
                 first = ep["audio"][0] if ep["audio"] else {}
+                duration = float(ep["duration"] or 0)
                 job = self._jobs[out] = Job(
                     src=Path(ep["path"]),
                     out=out,
-                    audio=audio,
+                    audio=self._sound(ep, audio, picture),
                     video_codec=ep["video"]["codec"],
                     channels=int(first.get("channels") or 0),
-                    duration=float(ep["duration"] or 0),
-                    size=st.st_size,
+                    duration=duration,
+                    size=self._size(height, duration) or st.st_size,
+                    height=height,
+                    hdr=self._hdr.get(out, False),
                     guest=guest,
                     ahead=ahead,
                     created=now,
@@ -159,12 +221,23 @@ class Converter:
                 "state": "waiting" if job.state == "stopping" else job.state,
                 "progress": round(job.progress, 3),
             }
+            if job.height and job.state == "running" and job.progress > 0.02:
+                answer["left"] = round((now - job.began) * (1 - job.progress) / job.progress)
             if job.error:
                 answer["error"] = job.error
             elif job.note:
                 answer["note"] = job.note
         self._wake.set()
         return answer
+
+    @staticmethod
+    def _size(height: int, duration: float) -> int:
+        """The most a copy with a converted picture can take, from its bit rate; 0 for a copied one,
+        which takes about what the original does."""
+        if not height:
+            return 0
+        bits = next(rate for tall, rate in sorted(HEIGHTS.items()) if height <= tall) + AUDIO_BITS
+        return int(bits * duration / 8)
 
     # ------------------------------------------------------------ the scheduler
     def _start_thread(self) -> None:
@@ -191,8 +264,12 @@ class Converter:
                 p.unlink(missing_ok=True)
         now = time.monotonic()
         for out, job in list(self._jobs.items()):
-            if now - job.seen > IDLE:
-                if job.state == "running":
+            if job.height and job.state == "running" and not (self.picture_height and self.streams):
+                self._stop(job)  # turned off meanwhile
+            elif now - job.seen > IDLE:
+                if job.state == "running" and job.height:
+                    job.ahead = True  # finished anyway, unless somebody is waiting for another
+                elif job.state == "running":
                     self._stop(job)
                 elif job.state in ("waiting", "failed"):
                     del self._jobs[out]
@@ -200,13 +277,23 @@ class Converter:
             (j for j in self._jobs.values() if j.state == "waiting"),
             key=lambda j: (j.ahead, j.guest, j.created),
         )
+        full = set()  # copied pictures and converted ones each have their own places
         for job in waiting:
-            busy = [j for j in self._jobs.values() if j.state in ("running", "stopping")]
-            if job.guest and sum(j.guest for j in busy) >= self.guest_streams:
+            kind = bool(job.height)
+            if kind and not self.picture_height:
+                self._fail(job, "converting the picture is turned off")
                 continue
-            if len(busy) >= self.streams:
-                self._give_way(job, busy)
-                return
+            if kind in full:
+                continue
+            busy = [j for j in self._jobs.values() if j.state in ("running", "stopping")]
+            same = [j for j in busy if bool(j.height) == kind]
+            if not kind and job.guest and sum(j.guest for j in same) >= self.guest_streams:
+                continue
+            places = min(self.streams, 1) if kind else self.streams
+            if len(same) >= places:
+                self._give_way(job, same, places)
+                full.add(kind)
+                continue
             try:
                 ok = self._make_room(job, busy)
             except ValueError as e:
@@ -218,10 +305,10 @@ class Converter:
             if ok:
                 self._launch(job)
 
-    def _give_way(self, job: Job, busy: list[Job]) -> None:
+    def _give_way(self, job: Job, busy: list[Job], places: int) -> None:
         """Somebody is waiting: a copy only being made ahead of time goes back in the queue. A guest
         doesn't push out a signed-in user's."""
-        if job.ahead or len(busy) > self.streams or any(j.state == "stopping" for j in busy):
+        if job.ahead or len(busy) > places or any(j.state == "stopping" for j in busy):
             return
         for other in busy:
             if other.ahead and (other.guest or not job.guest):
@@ -267,14 +354,39 @@ class Converter:
         return True
 
     # ------------------------------------------------------------ one job
+    def _is_hdr(self, path: str) -> bool:
+        try:
+            streams = run_ffprobe(str(path), self.ffprobe).get("streams") or []
+        except ProbeError:
+            return False  # then ffmpeg says what's wrong with the file
+        return any(s.get("codec_type") == "video" and s.get("color_transfer") in HDR for s in streams)
+
+    def _picture(self, job: Job) -> list[str]:
+        """H.264 every phone and TV plays: 8 bits (many refuse 10, though Chrome doesn't), High
+        profile, no taller than asked and never made bigger, even sides."""
+        rate = next(rate for tall, rate in sorted(HEIGHTS.items()) if job.height <= tall)
+        # It has to fit a 16:9 box of that height, or the same box upright for an upright video.
+        long, short = math.ceil(job.height * 16 / 9), job.height
+        fits = f"min(1\\,min({long}/max(iw\\,ih)\\,{short}/min(iw\\,ih)))"
+        filters = (
+            f"yadif=deint=interlaced,scale=-2:2*max(1\\,trunc({fits}*ih/2+0.01))"  # 0.01: 239.9999 is 240
+        )
+        if job.hdr:
+            filters += f",{TO_SDR}"
+        cmd = ["-vf", f"{filters},format=yuv420p", "-c:v", "libx264", "-preset", "veryfast", "-crf", "22"]
+        return [*cmd, "-profile:v", "high", "-maxrate", str(rate), "-bufsize", str(rate * 2)]
+
     def command(self, job: Job) -> list[str]:
-        cmd = [self.ffmpeg, "-v", "error", "-nostdin", "-y", "-fflags", "+genpts", "-i", str(job.src)]
+        nice = shutil.which("nice") if job.height else None  # playing and everything else go first
+        cmd = [*([nice, "-n", "15"] if nice else []), self.ffmpeg]
+        cmd += ["-v", "error", "-nostdin", "-y", "-fflags", "+genpts", "-i", str(job.src)]
         # 0:V is the first real picture track (never cover art); 0:a:0? the first sound, if any.
-        cmd += ["-map", "0:V:0", "-map", "0:a:0?", "-map_chapters", "-1", "-c:v", "copy"]
-        if job.video_codec == "hevc":
+        cmd += ["-map", "0:V:0", "-map", "0:a:0?", "-map_chapters", "-1"]
+        cmd += self._picture(job) if job.height else ["-c:v", "copy"]
+        if job.video_codec == "hevc" and not job.height:
             cmd += ["-tag:v", "hvc1"]  # the default, hev1, doesn't play in Safari
         if job.audio == "aac":
-            cmd += ["-c:a", "aac", "-b:a", "192k"]
+            cmd += ["-c:a", "aac", "-b:a", str(AUDIO_BITS)]
             if job.channels > 2:
                 cmd += ["-ac", "2"]
         else:
@@ -290,7 +402,7 @@ class Converter:
             errors.close()
             self._fail(job, f"cannot run {self.ffmpeg}: {e.strerror or e}")
             return
-        job.state, job.progress, job.note = "running", 0.0, ""
+        job.state, job.progress, job.note, job.began = "running", 0.0, "", time.monotonic()
         job.thread = threading.Thread(
             target=self._follow, args=(job, job.proc, errors), name="video-ffmpeg", daemon=True
         )

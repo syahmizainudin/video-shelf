@@ -2,6 +2,12 @@
 
 Each release has a `## <version>` section. The release pipeline publishes that section as the GitHub release notes, and refuses to release a version without one.
 
+## Unreleased
+
+- **The picture can be converted** for a device that can't decode it, such as HEVC on many phones, TVs and Linux browsers. **Convert it** in the player makes an H.264 copy, up to 720p (`--picture`: 480, 720, 1080, or 0 for never). It takes minutes for a 1080p episode and can take hours for a film in 4K; it carries on when you leave the page and shows about how long is left. The next episode is converted while you watch a converted one.
+- One picture is converted at a time, at low priority, without holding up the quick sound conversions. HDR becomes normal colours.
+- **For a host:** `Library(picture_height=)` and `converter.picture_height`; `POST convert` takes `video` (`copy` or `h264`) and `start` (`false` only asks), and may answer `none` and `left`; `GET converted` takes `video`. A guest can't start a picture.
+
 ## 0.5.0
 
 - **Picture subtitles (PGS, from Blu-rays) can be shown.** The page draws them over the video in their own place and colours, fades included; nothing is converted. The first time a track is chosen, ffmpeg reads through the whole video to copy it out, which takes a while for a big file on a slow disk. The copies are kept in the data folder, at most 1 GB of them.

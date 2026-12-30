@@ -14,7 +14,7 @@ const ep = (o = {}) => ({
 });
 
 test("H.264/AAC in Matroska plays directly", () => assert.deepEqual(playable(ep(), el), { kind: "direct" }));
-test("HEVC is refused with its name", () => {
+test("HEVC is refused with its name where no copy would play either", () => {
   const r = playable(ep({ video: { codec: "hevc", bits: 10, mime: "hvc1.2.4.L120.B0" } }), el);
   assert.equal(r.kind, "no");
   assert.match(r.reason, /HEVC 10-bit/);
@@ -42,9 +42,16 @@ test("sound that plays but doesn't go in an MP4 is converted with the container"
   assert.deepEqual([r.kind, r.audio, r.silent], ["convert", "aac", false]);
 });
 test("no sound to convert is a copy", () => assert.equal(playable(ep({ container: "other", audio: [] }), el).audio, "copy"));
-test("a picture the browser can't decode is refused, whatever the container", () => {
-  const v = { codec: "hevc", bits: 8, mime: "hvc1.1.6.L120.B0" };
-  assert.equal(playable(ep({ container: "other", video: v }), el).kind, "no");
+test("a picture the browser can't decode can be converted, whatever the container or codec", () => {
+  YES.add('video/mp4; codecs="avc1.64002A"');
+  const hevc = { codec: "hevc", bits: 10, mime: "hvc1.2.4.L120.B0" };
+  for (const [video, container] of [[hevc, "matroska"], [hevc, "other"], [{ codec: "mpeg2video", bits: 8, mime: null }, "other"]]) {
+    const r = playable(ep({ container, video }), el);
+    assert.deepEqual([r.kind, r.video, r.audio, r.silent], ["convert", "h264", "copy", false]);
+  }
+  assert.match(playable(ep({ video: hevc }), el).reason, /HEVC 10-bit/);
+  assert.equal(playable(ep({ video: hevc, audio: [{ codec: "ac3", mime: "ac-3" }] }), el).audio, "aac");
+  YES.delete('video/mp4; codecs="avc1.64002A"');
 });
 test("a codec that doesn't go in an MP4 isn't offered", () => {
   YES.add('video/mp4; codecs="vp8"');

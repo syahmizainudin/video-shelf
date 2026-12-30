@@ -48,11 +48,14 @@ const check = (ok, what) => { console.log(`${ok ? "ok  " : "FAIL"} ${what}`); if
         return { series: id, ac3: by("S01E03"), hevc: by("S01E04"), e5: by("S01E05"), next5: by("S02E01") };
       });
       process.env.SERIES_ID = String(ids.series);
+      // Held at "waiting": playing S01E02 may have had it converted already.
+      await page.route("**/api/video/convert", (r) => r.fulfill({ json: { state: "waiting", progress: 0 } }));
       await page.goto(base + `#/play/${ids.ac3}`);
       const seen = (sel) => page.waitForSelector(sel, { timeout: 8000 }).then(() => true, () => false);
       check(await seen("text=Play without sound"), "the AC3 episode offers Play without sound");
+      await page.unroute("**/api/video/convert");
       await page.goto(base + `#/play/${ids.hevc}`);
-      check(await seen("text=Can't play this in this browser yet"), "the HEVC episode says it can't play yet");
+      check(await seen("text=Convert it"), "the HEVC episode offers to convert it");
       await page.screenshot({ path: `${shots}/player-hevc.png` });
       // At the end of an episode: the next one starts after the countdown...
       const toEnd = async (id) => {
