@@ -38,6 +38,16 @@ const check = (ok, what) => { console.log(`${ok ? "ok  " : "FAIL"} ${what}`); if
       const cont = await page.$eval(".cont", (e) => e.innerText);
       check(cont.includes("S01E02"), `it is S01E02 (${cont.replace(/\s+/g, " ")})`);
       await page.screenshot({ path: `${shots}/home-continue.png` });
+      // The tools line: what is found comes before Continue watching, and Favourites is a pressed button.
+      await page.fill(".page-tools input[type=search]", "test");
+      check((await page.$(".cont")) === null && (await page.$$(".card")).length > 0, "a search hides Continue watching and shows what it found");
+      await page.reload();
+      await page.waitForSelector(".card");
+      check((await page.$(".cont")) !== null && (await page.inputValue(".page-tools input[type=search]")) === "test", "search text kept from an earlier visit doesn't hide it");
+      await page.fill(".page-tools input[type=search]", "");
+      await page.click("text=★ Favourites");
+      check((await page.getAttribute(".page-tools button", "aria-pressed")) === "true" && (await page.$$(".card")).length === 0, "Favourites stays pressed and filters");
+      await page.click("text=★ Favourites");
       // The AC3 episode asks first; the HEVC one says it can't play.
       const ids = await page.evaluate(async () => {
         const { series } = await (await fetch("api/video/series")).json();

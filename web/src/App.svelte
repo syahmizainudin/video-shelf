@@ -3,6 +3,7 @@
   // a negative id is a video that is still arriving, which a host started).
   import { onMount, untrack } from "svelte";
   import { state as getState } from "./api.js";
+  import Head from "./Head.svelte";
   import Home from "./Home.svelte";
   import Series from "./Series.svelte";
   import Player from "./Player.svelte";
@@ -48,19 +49,16 @@
 </script>
 
 {#if error}
-  <div class="pane-inner"><p class="msg err">{error}</p></div>
+  <div class="page"><p class="msg err">{error}</p></div>
 {:else if loaded && !can.watch}
-  <div class="pane-inner"><p class="note">You don't have permission to watch videos here.</p></div>
+  <div class="page"><p class="note">You don't have permission to watch videos here.</p></div>
 {:else if loaded}
   {#if route.view === "play"}
     {#key route.id}<Player id={route.id} />{/key}
   {:else}
-    <div class="pane-inner">
-      <header>
-        <h1><a href="#/">Video</a></h1>
-        {#if can.manage}<button onclick={() => folders.open()}>Folders</button>{/if}
-      </header>
+    <div class="page">
       {#if route.view === "series"}
+        <Head manage={can.manage} onFolders={() => folders.open()} />
         {#key route.id}<Series id={route.id} guest={can.guest} {lookup} />{/key}
       {:else}
         {#key homeKey}<Home manage={can.manage} guest={can.guest} {lookup} onFolders={() => folders.open()} />{/key}
@@ -69,8 +67,3 @@
   {/if}
   {#if can.manage}<Folders bind:this={folders} onchange={() => homeKey++} />{/if}
 {/if}
-
-<style>
-  header { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 14px; }
-  h1 a { color: inherit; text-decoration: none; }
-</style>

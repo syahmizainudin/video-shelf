@@ -12,7 +12,7 @@ let bad = 0; const check = (ok, w) => { console.log(`${ok ? "ok  " : "FAIL"} ${w
   check(await p.locator(".credit svg").isVisible(), "home: TMDB logo and notice");
   await p.screenshot({ path: `${dir}/home.png`, fullPage: true });
   await p.fill('input[type="search"]', "hafen"); check(await p.locator(".card").count() === 1, "found by its original title"); await p.fill('input[type="search"]', "");
-  await p.check("text=Needs a match ("); check(await p.locator(".card").count() === 1, "filter shows only it");
+  await p.click("text=Needs a match ("); check(await p.locator(".card").count() === 1, "filter shows only it");
   await p.click(".card"); await p.click("text=Find a match"); await p.waitForSelector("dialog[open] li a");
   check((await p.locator("dialog[open] li").count()) === 2, "two candidates");
   await p.screenshot({ path: `${dir}/match.png` });

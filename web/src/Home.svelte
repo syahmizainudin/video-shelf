@@ -1,7 +1,12 @@
+<script module>
+  let typed = $state(false); // something was typed in the search box since the page was loaded
+</script>
+
 <script>
-  // Continue watching, then every series as a grid of posters, with search and a Favourites filter.
+  // Search and filters, Continue watching, then every series as a grid of posters.
   import { onMount } from "svelte";
   import { video, epNumber, posterUrl } from "./api.js";
+  import Head from "./Head.svelte";
   import Credit from "./Credit.svelte";
 
   let { manage = false, guest = false, lookup = null, onFolders } = $props();
@@ -18,6 +23,10 @@
   const unmatched = (s) => ["unsure", "none"].includes(s.lookup?.status);
   const needs = $derived(lookup && lookup.on.length ? series.filter(unmatched).length : 0);
   const credits = $derived([...new Set(series.map((s) => s.credit?.provider).filter(Boolean))].sort());
+  // What is found comes first then, not Continue watching. Text kept from an earlier visit doesn't hide it.
+  const searching = $derived((typed && !!q.trim()) || needsOnly);
+  const episodes = $derived(series.reduce((n, s) => n + s.episodes, 0));
+  const count = $derived(series.length ? `${series.length} series · ${episodes} episode${episodes === 1 ? "" : "s"}` : "");
   const shown = $derived.by(() => {
     const needle = q.trim().toLowerCase();
     let list = series.filter((s) => (guest || !favOnly || s.favourite) && (!needle || s.title.toLowerCase().includes(needle) || s.original.toLowerCase().includes(needle)) && (!needsOnly || unmatched(s)));
@@ -42,9 +51,19 @@
   });
 </script>
 
+<Head {count} {manage} {onFolders} />
+<div class="page-tools" role="search">
+  <input type="search" placeholder="Search series" bind:value={q} oninput={() => (typed = true)} aria-label="Search series" />
+  <select bind:value={sort} aria-label="Sort by">
+    <option value="title">Sort: title</option>
+    <option value="added">Sort: recently added</option>
+  </select>
+  {#if !guest}<button aria-pressed={favOnly} title="Show only your favourites" onclick={() => (favOnly = !favOnly)}>★ Favourites</button>{/if}
+  {#if needs}<button aria-pressed={needsOnly} onclick={() => (needsOnly = !needsOnly)}>Needs a match ({needs})</button>{/if}
+</div>
 {#if error}<p class="msg err">{error}</p>{/if}
 
-{#if cont.length}
+{#if cont.length && !searching}
   <h2>Continue watching</h2>
   <div class="row">
     {#each cont as c (c.series_id)}
@@ -58,17 +77,8 @@
       </a>
     {/each}
   </div>
+  <h2>Series</h2>
 {/if}
-
-<div class="tools">
-  <input type="search" placeholder="Search series" bind:value={q} aria-label="Search series" />
-  {#if !guest}<label class="check"><input type="checkbox" bind:checked={favOnly} /> ★ Favourites</label>{/if}
-  <select bind:value={sort} aria-label="Sort">
-    <option value="title">Title</option>
-    <option value="added">Recently added</option>
-  </select>
-  {#if needs}<label class="check"><input type="checkbox" bind:checked={needsOnly} /> Needs a match ({needs})</label>{/if}
-</div>
 
 {#if loaded && !series.length}
   <div class="panel">
@@ -100,9 +110,6 @@
 <Credit providers={credits} />
 
 <style>
-  .tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 18px 0 14px; }
-  .tools input[type="search"] { flex: 1 1 220px; }
-  .check { display: flex; align-items: center; gap: 6px; }
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 16px; }
   .card, .cont { color: inherit; text-decoration: none; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
   .poster { aspect-ratio: 2 / 3; background: var(--chip); border-radius: 10px; overflow: hidden; display: block; }

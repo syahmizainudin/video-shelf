@@ -2,6 +2,12 @@
 
 Each release has a `## <version>` section. The release pipeline publishes that section as the GitHub release notes, and refuses to release a version without one.
 
+## Unreleased
+
+- **The top of the page is the same as in harbor's Library and Games tabs:** the title with the number of series and episodes beside it and **Folders** on the right, then search, sort and **★ Favourites**, in the same place and size.
+- Search and filters are above Continue watching instead of below it, and Continue watching steps aside while you search or look at what needs a match.
+- **★ Favourites** and **Needs a match** are buttons that stay pressed instead of tick boxes.
+
 ## 0.8.1
 
 - **New colours**, the same as harbor's: navy text on a cool grey, a deeper blue for buttons and links, and a dark theme in the same blues. Text has a contrast of at least 4.5:1 in both, hint text inside fields included.

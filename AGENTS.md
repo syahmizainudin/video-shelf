@@ -16,7 +16,7 @@ A library and browser player for your own video series, with progress per user. 
 | `videoshelf/lookup.py` | The online lookup: `choose` (matching), `Services` (AniList and TMDB, spaced), `Lookup` (`Library.lookup`: the worker, the `lookups` table, what a manager does) |
 | `videoshelf/remote.py` | `Remotes` (`Library.remotes`): videos watched while they arrive, for a host that knows where to fetch them |
 | `videoshelf/web.py` | `VideoAPI` at `/api/video/` on cbz-webp's console server, `page()` (ui.html with app.js inlined), `serve_video` |
-| `videoshelf/ui.html` | The page's static part: styles (harbor's colour tokens) and `#app` |
+| `videoshelf/ui.html` | The page's static part: styles (harbor's colour tokens) and `#app`. Between the two comments "harbor header" is the CSS of the top of the page (title, count, Folders, then search, sort, ★ Favourites and the page's own filters), the same text in cbz-shelf, rpgm-shelf and video-shelf; harbor's tests compare them, so change all three together. Its markup is `web/src/Head.svelte` and the tools line in `Home.svelte` |
 | `videoshelf/app.js` | The page's code, **built** from `web/` and committed. Never edit by hand |
 | `web/` | The page's source (Svelte 5, Vite; exact pins, `package-lock.json` committed). `src/playable.js` decides what the browser can play; `test/` runs with `node --test` |
 | `videoshelf/ass/` | What draws styled subtitles: JASSUB's worker (**built** from `web/`), its WebAssembly, loader and default font (copied from the npm package), and `THIRD_PARTY.txt` |
