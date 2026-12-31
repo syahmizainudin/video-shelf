@@ -1,3 +1,3 @@
 """video-shelf: a library and browser player for your own video series."""
 
-__version__ = "0.8.1"
+__version__ = "0.9.0"
