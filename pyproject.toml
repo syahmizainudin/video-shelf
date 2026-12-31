@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 # cbz-webp provides the page's guarded server (Range requests included), natural sorting and path handling.
 # ffmpeg and ffprobe are system programs, not Python packages: see README.
-dependencies = ["cbz-webp @ git+https://github.com/syahmizainudin/cbz-webp@v0.5.2"]
+dependencies = ["cbz-webp @ git+https://github.com/syahmizainudin/cbz-webp@v0.5.3"]
 
 [project.scripts]
 video-shelf = "videoshelf.cli:main"
